@@ -1,0 +1,24 @@
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell 语法检查
+        run: |
+          set -e
+          find . -name '*.sh' -not -path './outputs/*' -print0 | xargs -0 -r -n1 sh -n
+
+      - name: Python 语法检查
+        run: |
+          python3 -m compileall -q src tools
+
+# 说明：宿主式 runner 无法编译板端程序（缺少 librknnrt 2.5.0 与 RK3588 NPU），
+# 因此 CI 只做与架构无关的语法检查；完整编译在目标板上执行。
