@@ -710,6 +710,13 @@ int main(int argc, char** argv) {
     CtrlServer ctrl(5001, judge);
     std::printf("[ctrl] %s 5001\n", ctrl.ok() ? "listen" : "bind失败");
 
+    // 输出目录必须先建：VideoWriter 打开失败只打印警告、不会中止，
+    // 目录缺失时表现为「视频凭空没生成」，只剩一份 CSV，很难察觉。
+    try {
+      std::filesystem::create_directories("outputs");
+    } catch (const std::filesystem::filesystem_error&) {
+    }
+
     cv::VideoWriter writer;
     if (!out_video.empty()) {
       writer.open(out_video, cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps_use,
@@ -727,10 +734,6 @@ int main(int argc, char** argv) {
     std::vector<std::string> csv_rows;
     std::ofstream csv_live;
     if (cam_mode) {
-      try {
-        std::filesystem::create_directories("outputs");
-      } catch (const std::filesystem::filesystem_error&) {
-      }
       csv_live.open("outputs/live_frames.csv", std::ios::trunc);
       if (csv_live.is_open()) csv_live << csv_header << "\n";
     } else {
