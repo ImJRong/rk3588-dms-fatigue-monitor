@@ -23,7 +23,7 @@ YuNet：从 [opencv_zoo](https://github.com/opencv/opencv_zoo/tree/main/models/f
 `face_detection_yunet_2023mar.onnx`，用 rknn-toolkit2 2.5.0 转 RKNN（int8，量化校准图用
 `tools/calib_list.txt`）。转换后需自行实现后处理，原因见 `board/src/core/face_detector.hpp` 文件头。
 
-关键点模型：在 WSL 的 `rknn20` 环境中执行
+关键点模型：在装有 rknn-toolkit2 2.5.0 的 Linux 环境中执行
 
 ```bash
 python tools/convert_landmark.py

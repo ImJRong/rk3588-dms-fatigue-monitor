@@ -22,7 +22,7 @@
 
 ## 环境
 
-Python 侧：Windows 11 + Miniconda，环境名 `yolo`。
+Python 侧（PC）：Miniconda 环境 `yolo`。
 
 | 包 | 版本 |
 |---|---|
@@ -32,7 +32,7 @@ Python 侧：Windows 11 + Miniconda，环境名 `yolo`。
 | numpy | 2.4.6 |
 | matplotlib | 3.11.2 |
 
-模型转换依赖 rknn-toolkit2 2.5.0，仅装在 WSL 的 `rknn20` 环境，Windows 侧没有。
+模型转换依赖 rknn-toolkit2 2.5.0，需在 Linux 环境（如 WSL）中安装，Windows 侧没有。
 
 ## Python 原型
 
@@ -140,7 +140,7 @@ window_sec      = 60.0
 主线程  （NPU 核 1）：第 N 帧的关键点 → 判定 → 绘制 → 编码
 ```
 
-队列深度固定为 1，写满即丢旧帧，避免排队转化为画面延迟。单帧延迟不变，吞吐上限由约 31 fps 提升至约 60 fps。绑核可用 `DMS_CORE_DET` / `DMS_CORE_LM` 覆盖。
+队列深度固定为 1，写满即丢旧帧，避免排队转化为画面延迟。单帧延迟不变，吞吐上限提高。绑核可用 `DMS_CORE_DET` / `DMS_CORE_LM` 覆盖。
 
 实测（板端）：
 
@@ -186,7 +186,7 @@ cmake --build build -j8
 
 | 方式 | 板端 | 观看端 |
 |---|---|---|
-| 局域网窗口 | `sh vpu_udp.sh` | `python tools\udp_view.py` |
+| 局域网窗口 | `sh vpu_udp.sh` | `python tools/udp_view.py` |
 | 浏览器 | `sh vpu_browser.sh` | `http://<板端IP>:8081` |
 
 | 命令 | 采集 | 输出 | 码率 | 时间戳帧率 |
@@ -194,12 +194,12 @@ cmake --build build -j8
 | `sh vpu_udp.sh` | 640×480 YUYV | 480×576 | 3 Mbps | 30 |
 | `sh vpu_udp.sh 720p` | 1280×720 MJPG | 720×816 | 6 Mbps | 25 |
 
-输出为 ROI 方形画面叠加 96 px 状态栏。ROI 边长跟随采集短边，两种模式取景一致，仅分辨率不同；`DMS_ROI=0` 输出整幅画面（判定始终使用整幅画面，ROI 只影响传输内容）。
+ROI 边长跟随采集短边，两种模式取景一致，仅分辨率不同；`DMS_ROI=0` 输出整幅画面（判定始终使用整幅画面，ROI 只影响传输内容）。
 
 单项参数可用环境变量覆盖：`DMS_ROI` / `DMS_BPS` / `DMS_GOP` / `DMS_FPS` / `DMS_PRESET` / `DMS_ENC` / `DMS_DEST` / `DMS_W` / `DMS_H` / `DMS_FMT`。`sh vpu_udp.sh help` 查看用法。
 
 默认目标为 `127.0.0.1:5000`，跨机推流须显式指定：`DMS_DEST=<pc-ip>:5000 sh vpu_udp.sh 720p`；
-观看端对应 `python tools\udp_view.py --ctrl-host <board-ip>`。
+观看端对应 `python tools/udp_view.py --ctrl-host <board-ip>`。
 
 关键帧间隔 15 帧（25 fps 下约 0.6 秒）。间隔过大时丢包后需等待下一个 I 帧才恢复，表现为画面冻结。
 
@@ -229,11 +229,10 @@ echo status | nc <板端IP> 5001   ->  STATUS calib=1 base=0.213 recent=56
 
 ## 模型转换
 
-关键点模型需在 WSL 中转换（Windows 无 rknn-toolkit2）：
+关键点模型需在装有 rknn-toolkit2 2.5.0 的 Linux 环境中转换（Windows 无该工具链）：
 
 ```
-conda activate rknn20
-cd /mnt/d/driver-dms
+cd <仓库根目录>
 python tools/convert_landmark.py
 ```
 
