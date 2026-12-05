@@ -11,16 +11,44 @@
 > fatigue is graded by geometric rules (eye aspect ratio, mouth aspect ratio, head pose) instead of a
 > classifier, which keeps the output continuous, explainable, and requires only a per-driver calibration.
 
+## 效果
+
+<p align="center"><img src="docs/assets/demo.webp" width="560"></p>
+
+<p align="center">
+  <img src="docs/assets/state_alert.jpg" width="31%">
+  <img src="docs/assets/state_closed.jpg" width="31%">
+  <img src="docs/assets/state_yawn.jpg" width="31%">
+  <br>
+  <sub>ALERT · L0　｜　CLOSED · L2　｜　YAWN · L3</sub>
+</p>
+
+采集 640×480，输出为 ROI 方形画面（480×576）。动图为清醒 → 闭眼 → 打哈欠的连续过程。
+
 ## 为什么不用分类模型
 
-三分类 CNN 在自采数据上指标很高，但对闭眼时长不敏感：同一段视频里连续闭眼 4.5 秒，
-模型最长只判出 0.5 秒。关键点是回归任务，只关心五官位置，对光照与场景变化更稳；
-输出为连续量，可逐项排查，换人只需重新校准基线，不必重训。
+疲劳不是一张图片的属性，是一段时间的属性：闭眼 100 ms 是眨眼，闭眼 900 ms 是微睡眠，
+两者在单帧上长得一模一样。所以行业标准 PERCLOS 从一开始就按时间定义——Wierwille 等（1994）
+给出的是「一分钟内眼睑闭合超过 80% 的时间占比」，NHTSA 资助的验证研究（Dinges 等，1998）
+确认它是当时最可靠的警觉度指标。
+
+三分类 CNN 的末端输出是「这一帧像哪种状态」，不是「已经闭了几秒」。闭眼 4.5 秒等于 135 帧，
+每帧独立打分，中间几帧判成清醒，连续段就断了——实测最长连续只有 0.5 秒。要拿到时长，
+还得在模型外面自己数帧，那时长信息已经不在模型里了。
+
+几何判据直接给连续量：眼睛高度 ÷ 宽度（EAR，Soukupová & Čech，2016）每帧一个实数，
+低于基线 40% 即判闭合，对时间积分就是闭眼时长，除以窗口就是 PERCLOS。同一个量还能逐项
+排查，换人只需重校准基线（取最近 2 秒 p90），不必重训。
+
+代价是依赖关键点精度：640×480 下眼睛约 40×15 像素，开度 50% 与完全闭合只差 2–3 像素，
+半睁状态判不出来；侧脸超过约 40° 时关键点失真，需姿态门控。这两条与模型选择无关，
+是分辨率的物理下限。
 
 ## 架构
 
 ```mermaid
-flowchart LR
+%%{init: {'themeVariables': {'fontFamily': 'Times New Roman, SimSun, serif'}}}%%
+flowchart TB
     A[摄像头 / 视频] --> B[YuNet<br/>NPU 核 0]
     B --> C[2d106det<br/>NPU 核 1]
     C --> D[EAR / MAR / 头姿]
@@ -31,14 +59,17 @@ flowchart LR
     I[TCP 5001<br/>calib / reset] -.-> E
 ```
 
-检测与「关键点 + 判定 + 绘制」拆为两级流水线，队列深度固定为 1（写满丢旧帧，排队会直接变成画面延迟），
-单帧延迟不变，吞吐上限由约 31 fps 提升至约 60 fps。细节见 [`docs/architecture.md`](docs/architecture.md)。
+检测与「关键点 + 判定 + 绘制」拆成两级流水线并行跑：一帧仍要依次走完两道工序，单帧延迟不变；
+但下一帧能在上一帧做后处理时就开始检测，吞吐上限随之提高——并行换的是吞吐，不是延迟。
+
+两级之间队列深度固定为 1，写满即丢旧帧。视频是实时流，积压的旧帧处理完再显示，看到的就是几秒前的画面；
+丢一帧几乎看不出，延迟一秒很明显。细节见 [`docs/architecture.md`](docs/architecture.md)。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `board/src/core/` | 检测、关键点、判定、PERCLOS、分类（纯算法，无 I/O） |
+| `board/src/core/` | 检测、关键点、判定、PERCLOS（纯算法，无 I/O）；classifier 仅供 `dms_demo` / `dms_compare` 对照 |
 | `board/src/apps/` | 进程入口：`dms_geo` 主程序、`dms_demo` 对照链路、`dms_probe` 模型体检、调试工具 |
 | `board/third_party/rknn/` | RKNN 头文件（运行库由系统提供） |
 | `configs/dms.conf` | 判定阈值，改后重跑即可，无需重新编译 |
@@ -49,20 +80,30 @@ flowchart LR
 
 ## 快速开始
 
-依赖：OpenCV 4.5.4、librknnrt 2.5.0、gcc 11。
+依赖（Ubuntu 22.04）：
+
+| 组件 | 版本 | 来源 |
+|---|---|---|
+| gcc / g++ | 11 | `sudo apt install build-essential` |
+| CMake | ≥ 3.16 | `sudo apt install cmake` |
+| OpenCV | 4.5.4 | `sudo apt install libopencv-dev` |
+| librknnrt | 2.5.0 | Rockchip `rknn-toolkit2` 中 `rknpu2/runtime/Linux/librknn_api/aarch64/librknnrt.so`，拷贝到 `/usr/lib/` |
 
 ```bash
+git clone https://github.com/ImJRong/rk3588-dms-fatigue-monitor.git ~/dms
 cd ~/dms
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
 ```
 
-`board/` 目录自包含，整体拷贝到板端即可；运行时需要仓库内的 `models/` 与 `configs/`，视频或摄像头输入自备。
+在仓库根目录编译，产物也落在根 `build/`，与 `models/`、`configs/` 同级，因此直接在这里运行：
 
 ```bash
 ./build/dms_geo path/to/video.mp4 outputs/video_geo.mp4       # 离线处理
 ./build/dms_geo 0                                             # 实时，需先校准
 ```
+
+视频或摄像头输入自备。
 
 实时模式下按 `C` 校准（取最近 2 秒 EAR 的 p90 作为睁眼基线），`R` 重置；也可通过控制口操作：
 
@@ -78,7 +119,7 @@ echo status | nc <board-ip> 5001
 | 局域网窗口 | `sh vpu_udp.sh [720p]` | `python tools/udp_view.py` |
 | 浏览器 | `sh vpu_browser.sh [720p]` | `http://<board-ip>:8081` |
 
-编码为 libx264 zerolatency，单进程完成编码与封装，输出为 ROI 方形画面叠加 96 px 状态栏。
+编码为 libx264 zerolatency，单进程完成编码与封装，输出为 ROI 方形画面。
 板端默认发往 `127.0.0.1:5000`，跨机观看需指定上位机地址：
 
 ```bash
@@ -94,7 +135,9 @@ python tools/udp_view.py --ctrl-host <board-ip>
 | 闭眼阈 | 基线 × 0.40 | 低于阈值且持续 0.5 秒确认为闭眼 |
 | 回滞退出 | 基线 × 0.75 | 仅用于显示去抖 |
 | 眨眼 | 0.08–0.40 秒 | 只计数，不计入 PERCLOS |
-| L1 / L2 / L3 | 连续闭眼 2 / 3 / 5 秒 | 或 PERCLOS 15% / 30%，分别持续 5 / 3 秒 |
+| L1 | 连续闭眼 2 秒 | — |
+| L2 | 连续闭眼 3 秒；或 PERCLOS ≥ 15% 持续 5 秒 | 满足任一项 |
+| L3 | 连续闭眼 5 秒；或 PERCLOS ≥ 30% 持续 3 秒 | 满足任一项 |
 | 报警保持 | 6 / 8 / 10 秒 | 升级立即生效，降级需满足保持时长 |
 
 公式推导、取点索引与文献来源见 [`docs/geometric_rules.md`](docs/geometric_rules.md)。
