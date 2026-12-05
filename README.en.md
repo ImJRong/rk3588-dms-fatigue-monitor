@@ -1,6 +1,9 @@
 # RK3588 DMS — Driver Fatigue Monitor
 
 [![lint](https://github.com/ImJRong/rk3588-dms-fatigue-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/ImJRong/rk3588-dms-fatigue-monitor/actions/workflows/ci.yml)
+![C++17](https://img.shields.io/badge/C%2B%2B-17-blue)
+![RKNN](https://img.shields.io/badge/RKNN-2.5.0-005CED)
+![License](https://img.shields.io/badge/license-MIT-green)
 
 [简体中文](README.md) | **English**
 
