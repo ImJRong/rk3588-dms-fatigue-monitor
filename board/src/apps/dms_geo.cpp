@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <map>
 #include <memory>
 #include <cstring>
 #include <unistd.h>
@@ -718,15 +719,22 @@ int main(int argc, char** argv) {
     load_params(kConfigPath, params, cfg_loaded);
     std::printf("阈值配置 %s%s\n", kConfigPath, cfg_loaded ? "（已加载）" : "（用默认值）");
 
-    dms::FaceDetector detector(kModelFace);
-    dms::FaceLandmark landmark(kModelLandmark);
-    // 两个模型绑到不同 NPU 核：RK3588 有 3 个 NPU 核，共 6 TOPS。
-    // 绑核后检测与关键点不会再挤在同一个核上互相等待。
-    // 核编号可用环境变量覆盖，便于对比不同分配的性能。
+    // 每个检测器实例独占一个 NPU 核：YuNet 单帧 15–19 ms 是整条链路的最大头，
+    // 单核同一时刻只能跑一帧，开两路后检测吞吐翻倍，平均到每帧约减半。
+    // 关键点绑到剩下的第三个核，检测与关键点也不会互相排队。
+    const char* env_workers = std::getenv("DMS_DET_WORKERS");
+    const int n_workers = env_workers ? std::max(1, std::min(2, std::atoi(env_workers))) : 2;
     const char* env_core_det = std::getenv("DMS_CORE_DET");
+    const int core_det0 = env_core_det ? std::atoi(env_core_det) : 0;
+    std::vector<std::unique_ptr<dms::FaceDetector>> detectors;
+    for (int i = 0; i < n_workers; ++i) {
+      detectors.emplace_back(new dms::FaceDetector(kModelFace));
+      detectors.back()->set_core((core_det0 + i) % 3);
+    }
+    dms::FaceLandmark landmark(kModelLandmark);
+    // 关键点默认用 2 号核：0/1 已被检测占满，挤在一起会互相等
     const char* env_core_lm = std::getenv("DMS_CORE_LM");
-    detector.set_core(env_core_det ? std::atoi(env_core_det) : 0);
-    landmark.set_core(env_core_lm ? std::atoi(env_core_lm) : 1);
+    landmark.set_core(env_core_lm ? std::atoi(env_core_lm) : 2);
     dms::GeoJudge judge(static_cast<float>(fps_use), params);
 
     // 批量测试用：视频文件没有交互界面，允许缓冲满 2 秒后自动校准一次。
@@ -794,11 +802,10 @@ int main(int argc, char** argv) {
     int prev_level = 0;          // 用于检测等级上升，触发出警留证
     int n_events = 0;            // 已保存的报警截帧数
 
-    // ---- 两级流水线 ----
-    // 检测线程只做 YuNet；关键点、判定与绘制留在主线程。队列容量 2：
-    // 一个正在检测、一个排队等待，主线程处理第 N 帧时检测线程已经开始第 N+1 帧，
-    // 两段真正并行，吞吐从「检测 + 关键点」变为两者中的较大值。
-    // 视频文件按顺序消费、一帧不丢；摄像头只保留最新结果，避免画面滞后。
+    // ---- 多路检测流水线 ----
+    // 每个工作线程独占一个检测器/NPU 核；关键点、判定与绘制留在主线程。
+    // 文件模式按下标严格保序消费（结果先放 map，等齐了再取），一帧不丢；
+    // 摄像头只取最新结果，避免画面滞后。
     struct DetJob {
       cv::Mat frame;
       int idx = 0;
@@ -813,41 +820,44 @@ int main(int argc, char** argv) {
     std::mutex q_mu;
     std::condition_variable q_job_cv, q_out_cv;
     std::deque<DetJob> jobs;
-    std::deque<DetOut> outs;
-    const size_t kJobCap = cam_mode ? 1 : 2;
+    std::map<int, DetOut> done;          // 帧号 → 结果，乱序到达也能按序消费
+    const size_t kJobCap = cam_mode ? 1 : static_cast<size_t>(n_workers + 1);
     bool stop = false;
-    bool busy = false;           // 工作线程手上是否有一帧未出结果
-    int next_idx = 0;            // 累计提交的帧数
+    int busy = 0;                        // 正在检测的帧数
+    int next_idx = 0;                    // 累计提交的帧数
+    int next_pop = 0;                    // 文件模式下一次要消费的帧号
 
     double ms_detect = 0.0;
     double prev_det_total = 0.0;
     int n_detect = 0;
 
-    std::thread detect_worker([&] {
-      while (true) {
-        DetJob job;
-        {
-          std::unique_lock<std::mutex> lk(q_mu);
-          q_job_cv.wait(lk, [&] { return stop || !jobs.empty(); });
-          if (stop) return;
-          job = std::move(jobs.front());
-          jobs.pop_front();
-          busy = true;
+    std::vector<std::thread> workers;
+    for (int k = 0; k < n_workers; ++k) {
+      workers.emplace_back([&, k] {
+        while (true) {
+          DetJob job;
+          {
+            std::unique_lock<std::mutex> lk(q_mu);
+            q_job_cv.wait(lk, [&] { return stop || !jobs.empty(); });
+            if (stop) return;
+            job = std::move(jobs.front());
+            jobs.pop_front();
+            ++busy;
+          }
+          const auto d0 = std::chrono::steady_clock::now();
+          std::vector<dms::Face> faces = detectors[k]->detect(job.frame);
+          const auto d1 = std::chrono::steady_clock::now();
+          {
+            std::lock_guard<std::mutex> lk(q_mu);
+            --busy;
+            ms_detect += std::chrono::duration<double, std::milli>(d1 - d0).count();
+            ++n_detect;
+            done.emplace(job.idx, DetOut{std::move(job.frame), std::move(faces), job.idx, job.t_sec});
+          }
+          q_out_cv.notify_all();
         }
-        const auto d0 = std::chrono::steady_clock::now();
-        std::vector<dms::Face> faces = detector.detect(job.frame);
-        const auto d1 = std::chrono::steady_clock::now();
-        {
-          std::lock_guard<std::mutex> lk(q_mu);
-          busy = false;
-          ms_detect += std::chrono::duration<double, std::milli>(d1 - d0).count();
-          ++n_detect;
-          outs.push_back(DetOut{std::move(job.frame), std::move(faces), job.idx, job.t_sec});
-          while (outs.size() > 3) outs.pop_front();   // 保险：正常不会溢出
-        }
-        q_out_cv.notify_all();
-      }
-    });
+      });
+    }
 
     const auto t_start = std::chrono::steady_clock::now();
     bool input_end = false;
@@ -888,25 +898,30 @@ int main(int argc, char** argv) {
         }
       }
 
-      // 先提交、后取上一帧的结果：工作线程在算第 N 帧时，主线程在处理第 N-1 帧。
-      // 只有一帧在飞时两段仍会串行，所以首帧只提交不取，让流水线先「蓄」一帧。
-      if (!input_end && next_idx < 2) continue;
+      // 先提交、后取更早一帧的结果：工作线程在算后面的帧时，主线程处理前面的帧。
+      // 流水线没蓄满时不取，否则两段仍会串行。
+      if (!input_end && next_idx < n_workers + 1) continue;
 
       DetOut cur;
       {
         std::unique_lock<std::mutex> lk(q_mu);
-        if (input_end) {
-          q_out_cv.wait(lk, [&] { return stop || !outs.empty() || (!busy && jobs.empty()); });
-        } else {
-          q_out_cv.wait(lk, [&] { return stop || !outs.empty(); });
-        }
-        if (outs.empty()) break;     // 输入结束且流水线已排空
         if (cam_mode) {
-          while (outs.size() > 1) outs.pop_front();   // 摄像头只要最新结果，旧的不补画
+          q_out_cv.wait(lk, [&] { return stop || !done.empty() || (!busy && jobs.empty()); });
+          if (done.empty()) break;     // 输入结束且流水线已排空
+          auto it = std::prev(done.end());   // 只要最新一帧，旧的不补画
+          cur = std::move(it->second);
+          done.clear();
+        } else {
+          q_out_cv.wait(lk, [&] {
+            return stop || done.count(next_pop) ||
+                   (input_end && done.empty() && busy == 0 && jobs.empty());
+          });
+          auto it = done.find(next_pop);
+          if (it == done.end()) break;       // 输入结束且流水线已排空
+          cur = std::move(it->second);
+          done.erase(it);
+          ++next_pop;
         }
-        cur = std::move(outs.front());
-        outs.pop_front();
-
       }
       frame = std::move(cur.frame);
       idx = cur.idx;
@@ -1150,7 +1165,9 @@ int main(int argc, char** argv) {
     }
     q_job_cv.notify_all();
     q_out_cv.notify_all();
-    if (detect_worker.joinable()) detect_worker.join();
+    for (auto& w : workers) {
+      if (w.joinable()) w.join();
+    }
 
     cap.release();
     if (writer.isOpened()) writer.release();
