@@ -606,7 +606,7 @@ class CtrlServer {
   bool has_reply_ = false;
 };
 
-int main(int argc, char** argv) {
+int dms_geo_main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("用法: %s <视频|摄像头> [输出mp4| -] [fps] [时长秒]\n", argv[0]);
     std::printf("  文件 : ./build/dms_geo data/videos/test4.mp4 outputs/a.mp4\n");
@@ -1225,6 +1225,7 @@ int main(int argc, char** argv) {
   }
   return 0;
 }
+
 
 
 

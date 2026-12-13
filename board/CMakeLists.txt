@@ -8,12 +8,9 @@
 #   cmake -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build -j8
 #
-# 产物：
-#   build/dms_geo      几何判据主程序（实时 / 离线）
-#   build/dms_demo     分类器链路（对照方案）
-#   build/dms_probe    模型体检
-#   build/dms_debug    中间图导出（-DDMS_BUILD_DEVTOOLS=OFF 可关闭）
-#   build/dms_compare  裁脸方案对比（同上）
+# 产物：build/dms 一个可执行文件，按 argv[0] 或子命令分派到五个入口。
+# 构建时在旁边生成 dms_geo / dms_demo / dms_probe / dms_debug / dms_compare 软链，
+# 原有调用方式（脚本、文档、板端部署）全部不用改。
 # =============================================================================
 
 cmake_minimum_required(VERSION 3.16)
@@ -26,8 +23,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
-
-option(DMS_BUILD_DEVTOOLS "构建调试工具 dms_debug / dms_compare" ON)
 
 # ---- 依赖 ---------------------------------------------------------------
 # objdetect 提供 cv::dnn::NMSBoxes，用于检测后处理；YuNet 本身走 NPU，不走 OpenCV dnn。
@@ -62,26 +57,23 @@ add_library(dms_core STATIC
 target_include_directories(dms_core PUBLIC ${DMS_PUBLIC_INCLUDE})
 target_link_libraries(dms_core PUBLIC ${OpenCV_LIBS} ${RKNN_LIB})
 
-# ---- 主程序 -------------------------------------------------------------
-# 几何判据链路：检测 → 关键点 → EAR / MAR / 头姿 → 分级
-add_executable(dms_geo src/apps/dms_geo.cpp)
-target_link_libraries(dms_geo PRIVATE dms_core)
+# ---- 可执行文件 -----------------------------------------------------------
+# 五个入口编进同一个二进制：公共的参数解析、模型路径、NPU 初始化只维护一份，
+# 启动名由软链决定，行为与单编五个程序时完全一致。
+add_executable(dms
+    src/apps/app_main.cpp
+    src/apps/dms_geo.cpp
+    src/apps/dms_demo.cpp
+    src/apps/dms_probe.cpp
+    src/apps/dms_debug.cpp
+    src/apps/dms_compare.cpp)
+target_link_libraries(dms PRIVATE dms_core)
 
-# 分类器链路：检测 → 分类 → PERCLOS 时间窗。保留用于对照。
-add_executable(dms_demo src/apps/dms_demo.cpp)
-target_link_libraries(dms_demo PRIVATE dms_core)
-
-# 模型体检：加载 .rknn，打印输入输出，验证推理结果。更换模型或板卡时先执行。
-add_executable(dms_probe src/apps/dms_probe.cpp)
-target_link_libraries(dms_probe PRIVATE dms_core)
-
-# ---- 调试工具 -----------------------------------------------------------
-if(DMS_BUILD_DEVTOOLS)
-  # 全流程中间图导出：检测 / 裁脸 / 补边 / 缩放 / 转色，逐步落图。
-  add_executable(dms_debug src/apps/dms_debug.cpp)
-  target_link_libraries(dms_debug PRIVATE dms_core)
-
-  # 单图三方案裁脸对比，五列并排输出。
-  add_executable(dms_compare src/apps/dms_compare.cpp)
-  target_link_libraries(dms_compare PRIVATE dms_core)
+# 生成同名软链：./build/dms_geo 仍然可用
+if(UNIX)
+  foreach(alias dms_geo dms_demo dms_probe dms_debug dms_compare)
+    add_custom_command(TARGET dms POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:dms>/${alias}"
+        COMMAND ${CMAKE_COMMAND} -E create_symlink dms "$<TARGET_FILE_DIR:dms>/${alias}")
+  endforeach()
 endif()

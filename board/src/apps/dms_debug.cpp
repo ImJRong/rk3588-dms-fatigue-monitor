@@ -92,7 +92,7 @@ std::vector<std::string> collect(const std::string& path) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int dms_debug_main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("用法: %s <图片目录 或 单张图片> [pad] [mode] [noimg]\n", argv[0]);
     std::printf("  pad   裁脸外扩倍数，默认 0.35（和 dms_demo 一致），0 表示贴紧人脸框\n");
@@ -377,3 +377,4 @@ int main(int argc, char** argv) {
   }
   return 0;
 }
+

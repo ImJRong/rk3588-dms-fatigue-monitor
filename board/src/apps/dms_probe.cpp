@@ -61,7 +61,7 @@ void collect_images(const std::string& path, std::vector<std::string>& out) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int dms_probe_main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("用法: %s <模型.rknn> [图片目录或图片路径]\n", argv[0]);
     return 1;
@@ -201,13 +201,15 @@ int main(int argc, char** argv) {
       break;
     }
 
-    rknn_output outputs[8];
-    std::memset(outputs, 0, sizeof(outputs));
+    // 输出个数按模型实际值分配：写死 8 个遇到 YuNet（12 个输出）会越界，
+    // 还会把错误的 index 传进 RKNN。
+    std::vector<rknn_output> outputs(io_num.n_output);
+    std::memset(outputs.data(), 0, sizeof(rknn_output) * io_num.n_output);
     for (uint32_t i = 0; i < io_num.n_output; ++i) {
       outputs[i].index = i;
       outputs[i].want_float = 1;  // 要 float，顺便让 RKNN 自动反量化
     }
-    ret = rknn_outputs_get(ctx, io_num.n_output, outputs, nullptr);
+    ret = rknn_outputs_get(ctx, io_num.n_output, outputs.data(), nullptr);
     if (ret != 0) {
       std::printf("[错误] rknn_outputs_get 返回 %d（第 %zu 张）\n", ret, k);
       break;
@@ -216,9 +218,21 @@ int main(int argc, char** argv) {
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     total_ms += ms;
 
+    std::string fname = images[k];
+    const size_t slash = fname.find_last_of("/\\");
+    if (slash != std::string::npos) fname = fname.substr(slash + 1);
+
     // 输出是 logits [1,3]，取最大值的下标
     const float* logits = static_cast<const float*>(outputs[0].buf);
     const int n_out = (int)out_attrs[0].n_elems;
+    if (n_out != 3 || logits == nullptr) {
+      // 这个工具的分类逻辑只对三分类模型成立；换成 YuNet 这类检测模型时
+      // 再按 logits 解释就是瞎判，直接说明并跳过。
+      std::printf("    %-16s 输出 %d 维，非三分类模型，跳过判定  %.1f ms\n",
+                  fname.c_str(), n_out, ms);
+      rknn_outputs_release(ctx, io_num.n_output, outputs.data());
+      continue;
+    }
     int pred = 0;
     for (int i = 1; i < n_out && i < 3; ++i) {
       if (logits[i] > logits[pred]) pred = i;
@@ -235,10 +249,6 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < 3; ++i) probs[i] /= expsum;
 
-    std::string fname = images[k];
-    const size_t slash = fname.find_last_of("/\\");
-    if (slash != std::string::npos) fname = fname.substr(slash + 1);
-
     if (truth >= 0) {
       ++n_total;
       n_cls[truth]++;
@@ -253,7 +263,7 @@ int main(int argc, char** argv) {
                   fname.c_str(), CLASS_NAMES[pred], probs[0], probs[1], probs[2], ms);
     }
 
-    rknn_outputs_release(ctx, io_num.n_output, outputs);
+    rknn_outputs_release(ctx, io_num.n_output, outputs.data());
   }
 
   // ---- 5. 汇总 ----
@@ -276,3 +286,4 @@ int main(int argc, char** argv) {
   std::printf("完成。\n");
   return 0;
 }
+

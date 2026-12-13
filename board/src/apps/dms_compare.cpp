@@ -139,7 +139,7 @@ Run run_one(const cv::Mat& frame, const dms::Face& main, dms::Classifier& clf, f
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int dms_compare_main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("用法: %s <单张图片>\n", argv[0]);
     std::printf("  三行对比: OLD pad0.35 / NEW pad0.10 / KP 关键点自适应\n");
@@ -261,3 +261,4 @@ int main(int argc, char** argv) {
   }
   return 0;
 }
+

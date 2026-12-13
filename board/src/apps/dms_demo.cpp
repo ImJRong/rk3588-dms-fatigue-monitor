@@ -198,7 +198,7 @@ FrameOut process_frame(const cv::Mat& frame, dms::FaceDetector& detector,
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int dms_demo_main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("用法: %s <视频> [输出mp4] [fps]\n", argv[0]);
     std::printf("      %s <图片目录>\n", argv[0]);
@@ -472,3 +472,4 @@ int main(int argc, char** argv) {
   }
   return 0;
 }
+
