@@ -16,17 +16,21 @@
 // 判据推导见 docs/geometric_rules.md。
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <memory>
 #include <cstring>
 #include <unistd.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -485,6 +489,12 @@ class CtrlServer {
       ::shutdown(fd_, SHUT_RDWR);
       ::close(fd_);
     }
+    {
+      // accept 与 recv 都会被上面关 fd 或这里 shutdown 打断，线程才能退出；
+      // 只关监听 fd 不能唤醒阻塞在 recv 的线程。
+      std::lock_guard<std::mutex> lk(mu_);
+      if (cli_fd_ >= 0) ::shutdown(cli_fd_, SHUT_RDWR);
+    }
     cv_.notify_all();
     if (th_.joinable()) th_.join();
   }
@@ -543,8 +553,16 @@ class CtrlServer {
  private:
   void loop() {
     while (!stop_) {
-      int cli = ::accept(fd_, nullptr, nullptr);
-      if (cli < 0) break;
+      pollfd pfd{fd_, POLLIN, 0};
+      if (::poll(&pfd, 1, 200) <= 0) continue;   // 200 ms 一轮，退出时不必等 accept 返回
+      const int cli = ::accept(fd_, nullptr, nullptr);
+      if (cli < 0) continue;
+      timeval tv{2, 0};                          // 客户端不说话时不永久占用线程
+      ::setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        cli_fd_ = cli;
+      }
       char buf[64] = {0};
       const ssize_t n = ::recv(cli, buf, sizeof(buf) - 1, 0);
       std::string line = (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
@@ -554,18 +572,27 @@ class CtrlServer {
       cmd_ = line;
       has_cmd_ = true;
       has_reply_ = false;
-      cv_.wait_for(lk, std::chrono::seconds(2), [this] { return has_reply_; });
+      cv_.wait_for(lk, std::chrono::seconds(2), [this] { return has_reply_ || stop_; });
       const std::string out = has_reply_ ? reply_ : std::string("TIMEOUT");
+      cli_fd_ = -1;
       lk.unlock();
 
       const std::string resp = out + "\n";
-      ::send(cli, resp.c_str(), resp.size(), 0);
+      const char* p = resp.c_str();
+      size_t left = resp.size();
+      while (left > 0) {
+        const ssize_t w = ::send(cli, p, left, 0);
+        if (w <= 0) break;                       // 对端断开：丢弃回执，不影响主循环
+        p += w;
+        left -= static_cast<size_t>(w);
+      }
       ::close(cli);
     }
   }
 
   dms::GeoJudge& judge_;
   int fd_ = -1;
+  int cli_fd_ = -1;          // 当前处理中的连接，析构时 shutdown 以便打断 recv
   std::thread th_;
   std::atomic<bool> stop_{false};
   std::mutex mu_;
@@ -719,11 +746,17 @@ int main(int argc, char** argv) {
 
     cv::VideoWriter writer;
     if (!out_video.empty()) {
-      writer.open(out_video, cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps_use,
-                  cv::Size(W, H));
+      // ROI 模式下写出的不是原画面，而是「侧边 + 96 px 状态栏」的合成图。
+      // 必须按实际输出尺寸打开，否则 VideoWriter 会静默丢帧、生成空文件。
+      const bool writer_roi = pipe_mode && roi_size >= 128;
+      const int side = writer_roi ? std::min(roi_size, std::min(W, H)) : 0;
+      const cv::Size out_size = writer_roi ? cv::Size(side, side + kBarH) : cv::Size(W, H);
+      writer.open(out_video, cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps_use, out_size);
       if (!writer.isOpened()) {
-        std::printf("[警告] 打不开输出视频，改为只出 CSV\n");
+        std::printf("[错误] 打不开输出视频 %s\n", out_video.c_str());
+        return 1;
       }
+      std::printf("[out] %s %dx%d\n", out_video.c_str(), out_size.width, out_size.height);
     }
 
     // 逐帧记录。摄像头模式可能跑几十分钟，全程留在内存里会越吃越多，
@@ -735,7 +768,12 @@ int main(int argc, char** argv) {
     std::ofstream csv_live;
     if (cam_mode) {
       csv_live.open("outputs/live_frames.csv", std::ios::trunc);
-      if (csv_live.is_open()) csv_live << csv_header << "\n";
+      if (!csv_live.is_open()) {
+        // 实时模式靠边跑边写控制内存；写不了就退出，不能退回内存累积
+        std::printf("[错误] 无法写入 outputs/live_frames.csv\n");
+        return 1;
+      }
+      csv_live << csv_header << "\n";
     } else {
       csv_rows.push_back(csv_header);
     }
@@ -745,6 +783,7 @@ int main(int argc, char** argv) {
     dms::FrameVerdict last;
     DisplayFilter disp;          // 只作用于面板显示，不影响内部统计
     cv::Rect last_box;           // 最近一次检出的人脸框，ROI 取景用
+    int no_face_frames = 0;      // 连续未检出帧数，超过阈值就作废旧框
     float roi_cx = 0.f, roi_cy = 0.f;   // 平滑后的取景中心
     bool roi_init = false;
     // 无效帧原因计数，按 300 帧（约 10 秒）汇总一次并清零
@@ -755,12 +794,16 @@ int main(int argc, char** argv) {
     int prev_level = 0;          // 用于检测等级上升，触发出警留证
     int n_events = 0;            // 已保存的报警截帧数
 
-    // ---- 两阶段流水线 ----
-    // 检测与「关键点 + 判定 + 绘制」原本串行，一帧 32 ms，30fps 周期 33 ms 只剩 1ms 余量。
-    // 拆成两级后两级并行：检测线程处理第 N+1 帧时，主线程在算第 N 帧的关键点，
-    // 单帧延迟不变（链路长度没变），但吞吐上限从 31 fps 提到约 60 fps，
-    // 720p（33 ms）才有稳定 30fps 的余量。
-    // 队列深度固定 1：宁可丢旧帧也不排队，排队等待会直接变成画面延迟。
+    // ---- 两级流水线 ----
+    // 检测线程只做 YuNet；关键点、判定与绘制留在主线程。队列容量 2：
+    // 一个正在检测、一个排队等待，主线程处理第 N 帧时检测线程已经开始第 N+1 帧，
+    // 两段真正并行，吞吐从「检测 + 关键点」变为两者中的较大值。
+    // 视频文件按顺序消费、一帧不丢；摄像头只保留最新结果，避免画面滞后。
+    struct DetJob {
+      cv::Mat frame;
+      int idx = 0;
+      double t_sec = 0.0;
+    };
     struct DetOut {
       cv::Mat frame;
       std::vector<dms::Face> faces;
@@ -768,94 +811,108 @@ int main(int argc, char** argv) {
       double t_sec = 0.0;
     };
     std::mutex q_mu;
-    std::condition_variable q_cv;
-    cv::Mat job_frame;
-    int job_idx = 0;
-    double job_t = 0.0;
-    bool has_job = false;
+    std::condition_variable q_job_cv, q_out_cv;
+    std::deque<DetJob> jobs;
+    std::deque<DetOut> outs;
+    const size_t kJobCap = cam_mode ? 1 : 2;
     bool stop = false;
-    DetOut out;
-    bool has_out = false;
+    bool busy = false;           // 工作线程手上是否有一帧未出结果
     int next_idx = 0;            // 累计提交的帧数
+
     double ms_detect = 0.0;
     double prev_det_total = 0.0;
     int n_detect = 0;
 
     std::thread detect_worker([&] {
       while (true) {
-        cv::Mat f;
-        int jidx = 0;
-        double jt = 0.0;
+        DetJob job;
         {
           std::unique_lock<std::mutex> lk(q_mu);
-          q_cv.wait(lk, [&] { return stop || has_job; });
+          q_job_cv.wait(lk, [&] { return stop || !jobs.empty(); });
           if (stop) return;
-          f = std::move(job_frame);
-          jidx = job_idx;
-          jt = job_t;
-          has_job = false;
+          job = std::move(jobs.front());
+          jobs.pop_front();
+          busy = true;
         }
         const auto d0 = std::chrono::steady_clock::now();
-        std::vector<dms::Face> faces = detector.detect(f);
+        std::vector<dms::Face> faces = detector.detect(job.frame);
         const auto d1 = std::chrono::steady_clock::now();
         {
           std::lock_guard<std::mutex> lk(q_mu);
+          busy = false;
           ms_detect += std::chrono::duration<double, std::milli>(d1 - d0).count();
           ++n_detect;
-          out.frame = std::move(f);
-          out.faces = std::move(faces);
-          out.idx = jidx;
-          out.t_sec = jt;
-          has_out = true;
+          outs.push_back(DetOut{std::move(job.frame), std::move(faces), job.idx, job.t_sec});
+          while (outs.size() > 3) outs.pop_front();   // 保险：正常不会溢出
         }
-        q_cv.notify_all();
+        q_out_cv.notify_all();
       }
     });
 
     const auto t_start = std::chrono::steady_clock::now();
+    bool input_end = false;
     while (true) {
       cv::Mat frame;
-      const auto tc0 = std::chrono::steady_clock::now();
-      const bool got_frame = cam_mode ? grabber->get(frame) : cap.read(frame);
-      const auto tc1 = std::chrono::steady_clock::now();
-      if (!got_frame || frame.empty()) break;
-
-      // 摄像头模式做水平镜像：画面里的人和镜子里一致，头往左偏画面也往左，
-      // 观察时不用反着理解。面板在镜像之后绘制，文字方向不受影响。
-      // 镜像只改变左右，EAR 用的是上下睑间距、MAR 是上下唇间距，判定不受影响。
-      if (cam_mode) cv::flip(frame, frame, 1);
-      ms_cap += std::chrono::duration<double, std::milli>(tc1 - tc0).count();
-      // 摄像头模式用真实经过时间：USB 相机实际帧率会漂，
-      // 按「帧号 ÷ 标称帧率」算时间会越走越偏，校准窗口和闭眼时长都跟着失真。
-      double t_sec =
-          cam_mode
-              ? std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count()
-              : idx / fps_use;
-      if (cam_mode && max_sec > 0 && t_sec >= max_sec) break;
-
-      // 提交本帧给检测线程（上一帧还没被取走时直接覆盖，保证只处理最新画面）
-      // 累加器独立于 idx：idx 表示「正在处理的帧号」，由检测结果回填；
-      // 若沿用同一个变量自增，会在取结果时被覆盖回旧值，帧号永远停在 0。
-      {
-        std::lock_guard<std::mutex> lk(q_mu);
-        job_frame = frame.clone();
-        job_idx = next_idx++;
-        job_t = t_sec;
-        has_job = true;
+      double t_sec = 0.0;
+      if (!input_end) {
+        const auto tc0 = std::chrono::steady_clock::now();
+        const bool got_frame = cam_mode ? grabber->get(frame) : cap.read(frame);
+        const auto tc1 = std::chrono::steady_clock::now();
+        if (!got_frame || frame.empty()) {
+          input_end = true;          // 不再提交新帧，把已提交的处理完再退出
+        } else {
+          // 摄像头模式做水平镜像：画面里的人和镜子里一致，头往左偏画面也往左，
+          // 观察时不用反着理解。面板在镜像之后绘制，文字方向不受影响。
+          // 镜像只改变左右，EAR 用的是上下睑间距、MAR 是上下唇间距，判定不受影响。
+          if (cam_mode) cv::flip(frame, frame, 1);
+          ms_cap += std::chrono::duration<double, std::milli>(tc1 - tc0).count();
+          // 摄像头模式用真实经过时间：USB 相机实际帧率会漂，
+          // 按「帧号 ÷ 标称帧率」算时间会越走越偏，校准窗口和闭眼时长都跟着失真。
+          // 文件模式的时间戳在取结果时按帧号补算，见下。
+          t_sec =
+              cam_mode
+                  ? std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start)
+                        .count()
+                  : 0.0;
+          if (cam_mode && max_sec > 0 && t_sec >= max_sec) {
+            input_end = true;
+          } else {
+            // 提交给检测线程。容量满时丢最旧的一帧：文件模式一帧不丢，摄像头只留最新画面。
+            {
+              std::lock_guard<std::mutex> lk(q_mu);
+              if (jobs.size() >= kJobCap) jobs.pop_front();
+              jobs.push_back(DetJob{std::move(frame), next_idx++, t_sec});
+            }
+            q_job_cv.notify_all();
+          }
+        }
       }
-      q_cv.notify_all();
 
-      // 取检测结果。稳态下拿到的是上一帧，主线程算它的关键点时检测已在跑本帧。
+      // 先提交、后取上一帧的结果：工作线程在算第 N 帧时，主线程在处理第 N-1 帧。
+      // 只有一帧在飞时两段仍会串行，所以首帧只提交不取，让流水线先「蓄」一帧。
+      if (!input_end && next_idx < 2) continue;
+
       DetOut cur;
       {
         std::unique_lock<std::mutex> lk(q_mu);
-        q_cv.wait(lk, [&] { return has_out || stop; });
-        cur = std::move(out);
-        has_out = false;
+        if (input_end) {
+          q_out_cv.wait(lk, [&] { return stop || !outs.empty() || (!busy && jobs.empty()); });
+        } else {
+          q_out_cv.wait(lk, [&] { return stop || !outs.empty(); });
+        }
+        if (outs.empty()) break;     // 输入结束且流水线已排空
+        if (cam_mode) {
+          while (outs.size() > 1) outs.pop_front();   // 摄像头只要最新结果，旧的不补画
+        }
+        cur = std::move(outs.front());
+        outs.pop_front();
+
       }
       frame = std::move(cur.frame);
       idx = cur.idx;
-      t_sec = cur.t_sec;
+      // 文件模式：时间戳 = 帧号 / 帧率。基线就是这个口径，
+      // 换算法会让 2 秒校准窗口取到不同的帧，PERCLOS 跟着漂。
+      t_sec = cam_mode ? cur.t_sec : idx / fps_use;
 
       std::vector<dms::Face> faces = std::move(cur.faces);
       dms::Face main_face;
@@ -905,6 +962,13 @@ int main(int argc, char** argv) {
             (v.state == dms::GEO_INVALID) ? cv::Scalar(120, 120, 120) : state_color(v.state);
         cv::rectangle(frame, main_face.box, box_col, 2);
         last_box = main_face.box;
+        no_face_frames = 0;
+      } else if (last_box.width > 0 && ++no_face_frames > 15) {
+        // 人脸丢了半秒还继续按旧位置取 ROI，画面会一直对着空处；
+        // 清掉框让 ROI 回到画面中心，重新检出后再跟过去。
+        last_box = cv::Rect();
+        roi_init = false;
+        no_face_frames = 0;
       }
 
       // 等级刚上升：存一帧原图留证，方便事后核对这次报警到底对不对
@@ -917,8 +981,8 @@ int main(int argc, char** argv) {
                         idx, t_sec);
           cv::imwrite(name, frame);
           ++n_events;
-        } catch (const cv::Exception&) {
-          // 存图失败不影响主流程
+        } catch (const std::exception&) {
+          // 建目录或写盘失败（权限、磁盘满）只丢这一张现场图，不终止整个监测任务
         }
       }
       if (lm_ok) prev_level = v.level;
@@ -1010,10 +1074,23 @@ int main(int argc, char** argv) {
 
       // 管道模式：整帧原始 BGR 写出去，大小固定 W*H*3，ffmpeg 按同样参数读
       if (pipe_mode && vid_fd >= 0) {
-        if (vis->isContinuous()) {
-          const size_t nbytes = vis->total() * vis->elemSize();
-          const ssize_t wr = ::write(vid_fd, vis->data, nbytes);
-          (void)wr;   // 下游断了就丢弃本帧，不中断检测
+        cv::Mat pack;
+        const cv::Mat* src = vis;
+        if (!vis->isContinuous()) {       // 带 padding 的帧先拼成连续内存，否则写出的行序是错的
+          pack = vis->clone();
+          src = &pack;
+        }
+        const char* p = reinterpret_cast<const char*>(src->data);
+        size_t left = src->total() * src->elemSize();
+        while (left > 0) {
+          const ssize_t wr = ::write(vid_fd, p, left);
+          if (wr > 0) {
+            p += wr;
+            left -= static_cast<size_t>(wr);
+            continue;
+          }
+          if (wr < 0 && errno == EINTR) continue;
+          break;                          // 下游断开：丢弃本帧，不中断检测
         }
       }
 
@@ -1041,22 +1118,24 @@ int main(int argc, char** argv) {
       }
 
       ++n_timing;
-      if (idx % 30 == 0) {
+      if (idx > 0 && idx % 30 == 0) {
         if (n_timing > 1) {
           const double inv = 1.0 / n_timing;
           const int got = grabber ? grabber->produced() : 0;
           const double grab_fps = (got > 0 && t_sec > 0) ? got / t_sec : 0.0;
-          // 检测与「关键点+绘制」并行执行，相加没有意义，故只列各段耗时
+          // 检测与「关键点+绘制」并行执行，相加没有意义，故只列各段耗时。
+          // 除数用 idx：idx 可为 0 的首帧，除零会打出 nan。
+          const int div = std::max(idx, 1);
           std::fprintf(stderr,
                        "   [分段] 取帧 %.1f | 检测 %.1f | 关键点 %.1f | 绘制 %.1f ms"
                        "   采集 %.1f fps\n",
-                       ms_cap * inv, ms_det_sum / idx, ms_lm_sum / idx, ms_draw * inv,
+                       ms_cap * inv, ms_det_sum / div, ms_lm_sum / div, ms_draw * inv,
                        grab_fps);
         }
         n_timing = 0;
         ms_cap = ms_draw = 0;
       }
-      if (idx % 30 == 0) {
+      if (idx > 0 && idx % 30 == 0) {
         std::printf("  %4d/%4.1fs  %-8s EAR %.2f MAR %.2f  closed %.1fs  PERCLOS %.0f%%  L%d"
                     "  yawn %d  mar_run %.2fs\n",
                     idx, t_sec, state_name(v.state), v.ear, v.mar, v.closed_sec,
@@ -1069,7 +1148,8 @@ int main(int argc, char** argv) {
       std::lock_guard<std::mutex> lk(q_mu);
       stop = true;
     }
-    q_cv.notify_all();
+    q_job_cv.notify_all();
+    q_out_cv.notify_all();
     if (detect_worker.joinable()) detect_worker.join();
 
     cap.release();
@@ -1096,6 +1176,10 @@ int main(int argc, char** argv) {
     } else {
       std::ofstream ofs(csv_path);
       for (const auto& r : csv_rows) ofs << r << "\n";
+      if (!ofs) {
+        std::printf("[错误] 写逐帧结果失败：%s\n", csv_path.c_str());
+        return 1;
+      }
     }
 
     std::printf("\n总帧 %d，有效 %d（%.0f%%）\n", idx, n_valid,
