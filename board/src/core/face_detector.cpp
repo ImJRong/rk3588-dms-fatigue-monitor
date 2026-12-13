@@ -54,6 +54,7 @@ void check(int ret, const char* what) {
 struct FaceDetector::Impl {
   rknn_context ctx = 0;
   std::vector<unsigned char> model;
+  cv::Mat canvas;      // 预处理画布，复用避免每帧重新分配
   float score_th;
   float nms_th;
   int top_k;
@@ -105,8 +106,14 @@ std::vector<Face> FaceDetector::detect(const cv::Mat& frame) {
   const int nw = std::max(1, static_cast<int>(frame.cols * ratio));
   const int nh = std::max(1, static_cast<int>(frame.rows * ratio));
 
-  cv::Mat canvas(SZ, SZ, CV_8UC3, cv::Scalar(0, 0, 0));
-  {
+  // 画布复用、只清补边区：每帧新建 1.2 MB Mat 会触发缺页，白白多几毫秒。
+  if (impl_->canvas.empty()) impl_->canvas.create(SZ, SZ, CV_8UC3);
+  cv::Mat& canvas = impl_->canvas;
+  if (nh < SZ) canvas(cv::Rect(0, nh, SZ, SZ - nh)).setTo(0);
+  if (nw < SZ) canvas(cv::Rect(nw, 0, SZ - nw, nh)).setTo(0);
+  if (nw == frame.cols && nh == frame.rows) {
+    frame.copyTo(canvas(cv::Rect(0, 0, nw, nh)));   // 同尺寸时 resize 只是白拷贝
+  } else {
     cv::Mat resized;
     cv::resize(frame, resized, cv::Size(nw, nh), 0, 0, cv::INTER_AREA);
     resized.copyTo(canvas(cv::Rect(0, 0, nw, nh)));
@@ -257,6 +264,14 @@ void FaceDetector::set_core(int core_id) {
 }
 
 }  // namespace dms
+
+
+
+
+
+
+
+
 
 
 
