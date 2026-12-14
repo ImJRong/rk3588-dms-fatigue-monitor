@@ -175,6 +175,7 @@ python tools/udp_view.py --ctrl-host <board-ip>
 - [`docs/guide.md`](docs/guide.md) — 完整使用说明：EAR 取点、校准流程、推流参数、模型转换
 - [`docs/PROGRESS.md`](docs/PROGRESS.md) — 阶段记录与问题复盘
 - [`docs/board.md`](docs/board.md) — 板端部署与故障排查
+- [`docs/conventions.md`](docs/conventions.md) — 目录职责、文件命名、提交标题
 
 ## 许可与声明
 

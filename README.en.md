@@ -183,6 +183,7 @@ than the camera, so the output rate follows the camera.
 - [`docs/guide.md`](docs/guide.md) — full manual: landmark selection, calibration, streaming, model conversion
 - [`docs/PROGRESS.md`](docs/PROGRESS.md) — stage log and post-mortems
 - [`docs/board.md`](docs/board.md) — board deployment and troubleshooting
+- [`docs/conventions.md`](docs/conventions.md) — directory layout, file naming, commit titles
 
 ## License
 
