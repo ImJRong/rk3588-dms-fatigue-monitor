@@ -52,8 +52,8 @@
 ```mermaid
 %%{init: {'themeVariables': {'fontFamily': 'Times New Roman, SimSun, serif'}}}%%
 flowchart TB
-    A[摄像头 / 视频] --> B[YuNet<br/>NPU 核 0]
-    B --> C[2d106det<br/>NPU 核 1]
+    A[摄像头 / 视频] --> B[YuNet × 2<br/>NPU 核 0 / 核 1]
+    B --> C[2d106det<br/>NPU 核 2]
     C --> D[EAR / MAR / 头姿]
     D --> E[判定状态机<br/>PERCLOS · 分级 · 保持]
     E --> F[OSD 面板]
@@ -62,22 +62,24 @@ flowchart TB
     I[TCP 5001<br/>calib / reset] -.-> E
 ```
 
-检测与「关键点 + 判定 + 绘制」拆成两级流水线并行跑：一帧仍要依次走完两道工序，单帧延迟不变；
-但下一帧能在上一帧做后处理时就开始检测，吞吐上限随之提高——并行换的是吞吐，不是延迟。
+检测与「关键点 + 判定 + 绘制」分线程并行。RK3588 有三个 NPU 核，两个检测实例分别绑核 0 与核 1、
+轮流从同一队列取帧，关键点走核 2：一帧仍要依次走完两道工序，单帧延迟不变；下一帧能在上一帧做后处理时
+就开始检测，检测吞吐翻倍——并行换的是吞吐，不是延迟。
 
-两级之间队列深度固定为 1，写满即丢旧帧。视频是实时流，积压的旧帧处理完再显示，看到的就是几秒前的画面；
-丢一帧几乎看不出，延迟一秒很明显。细节见 [`docs/architecture.md`](docs/architecture.md)。
+队列深度按输入分。文件要逐帧对照基线，容量 2 且按帧号保序，一帧不丢；摄像头只保留最新，容量 1，
+写满丢旧帧。视频是实时流，积压的旧帧处理完再显示，看到的就是几秒前的画面；丢一帧几乎看不出，
+延迟一秒很明显。细节见 [`docs/architecture.md`](docs/architecture.md)。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
 | `board/src/core/` | 检测、关键点、判定、PERCLOS（纯算法，无 I/O）；classifier 仅供 `dms_demo` / `dms_compare` 对照 |
-| `board/src/apps/` | 进程入口：`dms_geo` 主程序、`dms_demo` 对照链路、`dms_probe` 模型体检、调试工具 |
+| `board/src/apps/` | 进程入口。编译产物只有一个 `dms`，其余名字都是它的软链：`dms_geo` 主程序、`dms_demo` 对照链路、`dms_probe` 模型体检、调试工具 |
 | `board/third_party/rknn/` | RKNN 头文件（运行库由系统提供） |
 | `configs/dms.conf` | 判定阈值，改后重跑即可，无需重新编译 |
 | `models/` | 运行所需权重与 ONNX 源模型，清单见 [`models/README.md`](models/README.md) |
-| `src/` | Python 原型与阈值推导的实验脚本 |
+| `research/` | Python 原型与阈值推导的实验脚本 |
 | `tools/` | 模型转换、推流、观看端、诊断脚本 |
 | `docs/` | 判据推导、系统架构、开发记录 |
 
@@ -149,12 +151,14 @@ python tools/udp_view.py --ctrl-host <board-ip>
 
 | 项 | 数值 |
 |---|---|
-| 人脸检测 | 16.8–21.6 ms |
-| 106 关键点 | 5.1–6.5 ms |
-| 单帧处理 | 22–28 ms（约 35–45 fps） |
+| 人脸检测（单核） | 17.2–23.5 ms |
+| 人脸检测（双核并行，每帧分摊） | 7.0–11.0 ms |
+| 106 关键点 | 4.5–4.9 ms |
+| 单帧 | 9.0–12.0 ms（84–111 fps） |
 | 采集帧率 | 640×480 YUYV 30 fps；1280×720 MJPG 约 26 fps |
 
-处理吞吐高于相机帧率，实际输出帧率由相机决定。
+三段测试素材分别为 1280×720、720×1280、480×854，检测输入统一缩放到 640×640。数值随 CPU 调频策略
+浮动，测试时为 `ondemand`。处理吞吐高于相机帧率，实际输出帧率由相机决定。
 
 ## 已知限制
 
@@ -170,7 +174,7 @@ python tools/udp_view.py --ctrl-host <board-ip>
 - [`docs/geometric_rules.md`](docs/geometric_rules.md) — 判据公式、阈值来源与文献
 - [`docs/guide.md`](docs/guide.md) — 完整使用说明：EAR 取点、校准流程、推流参数、模型转换
 - [`docs/PROGRESS.md`](docs/PROGRESS.md) — 阶段记录与问题复盘
-- [`board/docs/README.md`](board/docs/README.md) — 板端部署与故障排查
+- [`docs/board.md`](docs/board.md) — 板端部署与故障排查
 
 ## 许可与声明
 

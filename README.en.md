@@ -54,8 +54,8 @@ resolution, not from the choice of method.
 ```mermaid
 %%{init: {'themeVariables': {'fontFamily': 'Times New Roman, SimSun, serif'}}}%%
 flowchart TB
-    A[Camera / video] --> B[YuNet<br/>NPU core 0]
-    B --> C[2d106det<br/>NPU core 1]
+    A[Camera / video] --> B[YuNet × 2<br/>NPU core 0 / core 1]
+    B --> C[2d106det<br/>NPU core 2]
     C --> D[EAR / MAR / head pose]
     D --> E[Judgement state machine<br/>PERCLOS · levels · hold]
     E --> F[OSD overlay]
@@ -64,25 +64,28 @@ flowchart TB
     I[TCP 5001<br/>calib / reset] -.-> E
 ```
 
-Detection and landmark + judgement + rendering run as two pipeline stages in parallel: a frame still has to
-pass through both stages in order, so per-frame latency is unchanged; but the next frame can start detection
-while the previous one is still being post-processed, raising the throughput ceiling — the parallelism
-buys throughput, not lower latency.
+Detection and landmark + judgement + rendering run on separate threads. RK3588 has three NPU cores: two
+detector instances bind to core 0 and core 1 and take turns on the same input queue, while landmarks run on
+core 2. A frame still has to pass through both stages in order, so per-frame latency is unchanged; but the
+next frame can start detection while the previous one is still being post-processed, doubling detection
+throughput — the parallelism buys throughput, not lower latency.
 
-The queue between the two stages is fixed at depth 1: when full, the older frame is dropped. Video is a live
-stream — a backlog of stale frames means what you see was captured seconds ago, and dropping a frame is
-invisible while a one-second delay is not. Details in [`docs/architecture.md`](docs/architecture.md).
+Queue depth depends on the input. Files are compared against the baseline frame by frame, so depth is 2 and
+results are consumed in frame order — nothing is dropped. A camera keeps only the newest frame, so depth is 1
+and a full queue drops the older one. Video is a live stream — a backlog of stale frames means what you see
+was captured seconds ago; dropping a frame is invisible, a one-second delay is not. Details in
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `board/src/core/` | Detection, landmarks, judgement, PERCLOS (pure algorithms, no I/O); classifier kept for `dms_demo` / `dms_compare` only |
-| `board/src/apps/` | Entry points: `dms_geo` (main), `dms_demo` (reference chain), `dms_probe` (model check), debug tools |
+| `board/src/apps/` | Entry points. The build produces a single `dms` binary and every other name is a symlink to it: `dms_geo` (main), `dms_demo` (reference chain), `dms_probe` (model check), debug tools |
 | `board/third_party/rknn/` | RKNN headers; the runtime is provided by the system |
 | `configs/dms.conf` | Judgement thresholds; edit and restart, no rebuild |
 | `models/` | Weights and source ONNX files required at runtime; see [`models/README.md`](models/README.md) |
-| `src/` | Python prototypes and threshold experiments |
+| `research/` | Python prototypes and threshold experiments |
 | `tools/` | Model conversion, streaming, viewer, diagnostics |
 | `docs/` | Rule derivation, architecture, development log |
 
@@ -153,12 +156,15 @@ Formulas, landmark indices and references are in [`docs/geometric_rules.md`](doc
 
 | Item | Value |
 |---|---|
-| Face detection | 16.8–21.6 ms |
-| 106 landmarks | 5.1–6.5 ms |
-| Per frame | 22–28 ms (about 35–45 fps) |
+| Face detection (single core) | 17.2–23.5 ms |
+| Face detection (two cores, amortised per frame) | 7.0–11.0 ms |
+| 106 landmarks | 4.5–4.9 ms |
+| Per frame | 9.0–12.0 ms (84–111 fps) |
 | Capture rate | 640×480 YUYV 30 fps; 1280×720 MJPG about 26 fps |
 
-Processing is faster than the camera, so the output rate follows the camera.
+The three test clips are 1280×720, 720×1280 and 480×854; detection input is always scaled to 640×640.
+Numbers vary with the CPU governor — the figures above were taken under `ondemand`. Processing is faster
+than the camera, so the output rate follows the camera.
 
 ## Known limitations
 
@@ -176,7 +182,7 @@ Processing is faster than the camera, so the output rate follows the camera.
 - [`docs/geometric_rules.md`](docs/geometric_rules.md) — formulas, threshold provenance, references
 - [`docs/guide.md`](docs/guide.md) — full manual: landmark selection, calibration, streaming, model conversion
 - [`docs/PROGRESS.md`](docs/PROGRESS.md) — stage log and post-mortems
-- [`board/docs/README.md`](board/docs/README.md) — board deployment and troubleshooting
+- [`docs/board.md`](docs/board.md) — board deployment and troubleshooting
 
 ## License
 
