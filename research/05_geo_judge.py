@@ -10,8 +10,8 @@
 判定方式：全部是可解释的测量值 + 阈值，不做分类。
 
 用法（项目根目录下）：
-    python src/05_geo_judge.py test3
-    python src/05_geo_judge.py test4 --calib 3 --no-video
+    python research/05_geo_judge.py test3
+    python research/05_geo_judge.py test4 --calib 3 --no-video
 
 输出：
     outputs/geo/<视频名>_frame.csv   逐帧数据

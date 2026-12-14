@@ -9,7 +9,7 @@
     3. 用同一套阈值分别跑他的 0 类段和 10 类段
     4. 打印每段的闭眼帧比例、PERCLOS、最高等级
 
-判定逻辑直接复用 src/05_geo_judge.py 里的函数和 Fatigue 类，
+判定逻辑直接复用 research/05_geo_judge.py 里的函数和 Fatigue 类，
 保证与主系统一致——不是另写一套。
 
 用法：
@@ -34,7 +34,7 @@ LANDMARK = os.path.join(ROOT, "models", "2d106det.onnx")
 
 def load_judge():
     """按路径导入 05_geo_judge.py（文件名以数字开头，不能直接 import）。"""
-    path = os.path.join(ROOT, "src", "05_geo_judge.py")
+    path = os.path.join(ROOT, "research", "05_geo_judge.py")
     spec = importlib.util.spec_from_file_location("geo_judge", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
