@@ -66,7 +66,7 @@ else
     OUT_H="$H"
 fi
 
-cd "$HOME/dms" || exit 1
+cd "${DMS_ROOT:-$HOME/dms}" || exit 1
 
 # ---- 单实例保护 ----
 # 清理上一轮残留进程：多实例会争用 /dev/video0 与同一输出设备，导致花屏、延迟累积。
@@ -149,3 +149,4 @@ else
 fi
 
 printf '[vpu] stopped\n'
+
