@@ -2,8 +2,8 @@
 # DMS 推流（RTSP/WebRTC）：采集 → ROI 裁切与 OSD → H.264 → MediaMTX → 浏览器 :8081
 #
 # 用法: sh vpu_browser.sh [default|720p|help]
-#   default  640x480 YUYV  ROI 480  输出 480x576  3 Mbps  30 fps
-#   720p     1280x720 MJPG ROI 720  输出 720x816  6 Mbps  25 fps
+#   default  640x480 YUYV  ROI 480  输出 480x592  3 Mbps  30 fps
+#   720p     1280x720 MJPG ROI 720  输出 720x832  6 Mbps  25 fps
 #
 # 可覆盖环境变量: DMS_ROI DMS_BPS DMS_GOP DMS_FPS DMS_PRESET DMS_ENC DMS_RTSP DMS_W DMS_H DMS_FMT
 
@@ -47,7 +47,7 @@ fi
 # WebRTC 按 PTS 排队时会造成积压。
 FPS="${DMS_FPS:-$FPS}"
 GOP="${DMS_GOP:-15}"
-# 720p 用 ultrafast（720x816 实测 4.7 倍实时余量）；480 用 veryfast，约半个核。
+# 720p 用 ultrafast（720x832 实测 4.7 倍实时余量）；480 用 veryfast，约半个核。
 PRESET="${DMS_PRESET:-$PRESET}"
 ENC="${DMS_ENC:-x264}"
 
@@ -59,7 +59,7 @@ export DMS_W="$W" DMS_H="$H" DMS_FMT="$FMT"
 if [ "$ROI" -ge 128 ] 2>/dev/null; then
     export DMS_ROI="$ROI"
     OUT_W="$ROI"
-    OUT_H=$((ROI + 96))
+    OUT_H=$((ROI + 112))
 else
     unset DMS_ROI
     OUT_W="$W"

@@ -2,8 +2,8 @@
 # DMS 推流（UDP/MPEG-TS）：采集 → ROI 裁切与 OSD → H.264 → 上位机 udp_view.py
 #
 # 用法: sh vpu_udp.sh [default|720p|help]
-#   default  640x480 YUYV  ROI 480  输出 480x576  3 Mbps  30 fps
-#   720p     1280x720 MJPG ROI 720  输出 720x816  6 Mbps  25 fps
+#   default  640x480 YUYV  ROI 480  输出 480x592  3 Mbps  30 fps
+#   720p     1280x720 MJPG ROI 720  输出 720x832  6 Mbps  25 fps
 #
 # 可覆盖环境变量: DMS_ROI DMS_BPS DMS_GOP DMS_FPS DMS_PRESET DMS_ENC DMS_DEST DMS_W DMS_H DMS_FMT
 
@@ -47,7 +47,7 @@ fi
 FPS="${DMS_FPS:-$FPS}"
 # 关键帧间隔，25 fps 下约 0.6 s。间隔过大时丢包后须等下一个 I 帧才恢复。
 GOP="${DMS_GOP:-15}"
-# 720p 用 ultrafast（720x816 实测 4.7 倍实时余量）；480 用 veryfast，约半个核。
+# 720p 用 ultrafast（720x832 实测 4.7 倍实时余量）；480 用 veryfast，约半个核。
 PRESET="${DMS_PRESET:-$PRESET}"
 ENC="${DMS_ENC:-x264}"
 # 接收端地址，格式 <IP>:<端口>。跨机推流时必须显式设置 DMS_DEST。
@@ -57,7 +57,7 @@ export DMS_W="$W" DMS_H="$H" DMS_FMT="$FMT"
 if [ "$ROI" -ge 128 ] 2>/dev/null; then
     export DMS_ROI="$ROI"
     OUT_W="$ROI"
-    OUT_H=$((ROI + 96))   # 上方 96 px 状态栏，下方为画面
+    OUT_H=$((ROI + 112))   # 上方 112 px 状态栏，下方为画面
 else
     unset DMS_ROI
     OUT_W="$W"
