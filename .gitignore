@@ -14,6 +14,12 @@ models/*
 !models/2d106det.rknn
 !models/mobilenet_v3_small_224.onnx
 !models/mobilenet_v3_small_224.rknn
+!models/whenet_int8_hybrid.rknn
+
+# RKNN 转换中间产物与一次性实验目录
+/2d106det_fixed.data
+/2d106det_fixed.model
+experiments/
 
 # 数据集与采集素材
 data/

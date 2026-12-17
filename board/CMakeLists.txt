@@ -51,6 +51,7 @@ message(STATUS "version  : ${PROJECT_VERSION}")
 add_library(dms_core STATIC
     src/core/face_detector.cpp
     src/core/face_landmark.cpp
+    src/core/head_pose_whenet.cpp
     src/core/geo_judge.cpp
     src/core/perclos.cpp
     src/core/classifier.cpp)

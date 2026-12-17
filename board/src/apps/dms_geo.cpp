@@ -10,7 +10,7 @@
 // 输入：models/face_detection_yunet_2023mar.rknn
 //       models/2d106det.rknn
 //       configs/dms.conf（可选，缺失时使用内置默认值，与发布配置一致）
-// 输出：mp4（左上角状态面板）、逐帧 CSV、等级上升时的截图 outputs/events/
+// 输出：mp4（顶部状态栏 + 头部方向圆盘）、逐帧 CSV、等级上升时的截图 outputs/events/
 // 控制：TCP 5001，单行文本协议 calib / reset / status
 //
 // 判据推导见 docs/geometric_rules.md。
@@ -48,12 +48,14 @@
 
 #include "face_detector.hpp"
 #include "face_landmark.hpp"
+#include "head_pose_whenet.hpp"  // WHENet 224x224 头姿回归（实验）
 #include "geo_judge.hpp"
 
 namespace {
 
 const char* kModelFace = "models/face_detection_yunet_2023mar.rknn";
 const char* kModelLandmark = "models/2d106det.rknn";
+const char* kModelWhenet = "models/whenet_int8_hybrid.rknn";  // 实验头姿模型
 const char* kConfigPath = "configs/dms.conf";
 
 // 从 configs/dms.conf 读取判定阈值；文件不存在时保留默认值，不报错。
@@ -87,6 +89,16 @@ void load_params(const char* path, dms::JudgeParams& p, bool& loaded) {
       {"close_min_sec", &p.close_min_sec},
       {"yaw_max", &p.yaw_max},
       {"pitch_max", &p.pitch_max},
+      {"distract_start_deg", &p.distract_start_deg},
+      {"distract_exit_deg", &p.distract_exit_deg},
+      {"yaw_distract_deg", &p.yaw_distract_deg},
+      {"pitch_distract_deg", &p.pitch_distract_deg},
+      {"distract_hold_sec", &p.distract_hold_sec},
+      {"distract_window_sec", &p.distract_window_sec},
+      {"calib_yaw_max_deg", &p.calib_yaw_max_deg},
+      {"calib_pitch_max_deg", &p.calib_pitch_max_deg},
+      {"calib_pose_jitter_max_deg", &p.calib_pose_jitter_max_deg},
+      {"cam_hfov_deg", &p.cam_hfov_deg},
       {"hold_l1_sec", &p.hold_sec[1]},
       {"hold_l2_sec", &p.hold_sec[2]},
       {"hold_l3_sec", &p.hold_sec[3]},
@@ -197,192 +209,304 @@ cv::Scalar level_color(int level) {
   }
 }
 
-// 顶部数据栏：把原左上角面板的全部内容横向铺开，占满宽度、高度固定 96 px。
-// 布局为三行，与画面完全分离，不遮挡人脸。
-constexpr int kBarH = 96;
+// 分心方向短名（0=前方）
+const char* dist_dir_name(int d) {
+  switch (d) {
+    case 1: return "LEFT";
+    case 2: return "RIGHT";
+    case 3: return "DOWN";
+    case 4: return "UP";
+    default: return "FORWARD";
+  }
+}
+
+// 分心文字颜色：持续大角度偏转告警为红，正在偏转为橙，正常为绿。
+cv::Scalar dist_color(const dms::FrameVerdict& v) {
+  if (v.distract_alert) return cv::Scalar(60, 60, 235);
+  if (v.distract_dir != 0) return cv::Scalar(60, 170, 245);
+  if (v.state != dms::GEO_ALERT) return cv::Scalar(150, 150, 150);
+  return cv::Scalar(140, 205, 140);
+}
+
+// 显示用方向：与 judge 的 pick_dir 口径一致；摄像头画面镜像时交换左右，
+// 保证文字方向跟圆盘和画面一致，文件回放也不会出现“正常 LEFT、暂停 RIGHT”的矛盾。
+int display_dir_from_pose(float yaw, float pitch, float yaw_thr, float pitch_thr, bool mirror) {
+  if (std::fabs(yaw) >= yaw_thr) {
+    if (yaw > 0.f) return mirror ? 2 : 1;
+    return mirror ? 1 : 2;
+  }
+  if (std::fabs(pitch) >= pitch_thr) return pitch > 0.f ? 3 : 4;
+  return 0;
+}
+
+// 分心状态文字：持续大角度偏转显示进度/告警；其余情况优先显示当前头部方向。
+// 普通眨眼且没有累计进度时照常显示方向，不显示 PAUSED；只有真的有进度被冻结才标
+// TIMER PAUSED。raw_state 用未去抖的原始状态，避免睁眼后还残留 0.25s PAUSED。
+void format_dist_status(const dms::FrameVerdict& v, bool has_face, const dms::JudgeParams& p,
+                        int raw_state, bool mirror, char* out, size_t n) {
+  const bool pose_ok = has_face && v.pose_valid && raw_state != dms::GEO_CALIB;
+  const bool timer_paused =
+      pose_ok && (raw_state != dms::GEO_ALERT || v.mar > p.mar_thr);
+  if (v.distract_alert) {
+    std::snprintf(out, n, "ALERT %s %.1fs", dist_dir_name(v.distract_dir), v.distract_sec);
+  } else if (!timer_paused && v.distract_sec > 0.f) {
+    std::snprintf(out, n, "%s %.1f/%.1fs", dist_dir_name(v.distract_dir), v.distract_sec,
+                  p.distract_hold_sec);
+  } else if (!timer_paused && raw_state == dms::GEO_ALERT &&
+             (v.distract_dir >= 1 && v.distract_dir <= 4)) {
+    if (v.distract_dir == 1 || v.distract_dir == 2) {
+      std::snprintf(out, n, "%s %.0f", dist_dir_name(v.distract_dir), std::fabs(v.yaw));
+    } else {
+      std::snprintf(out, n, "%s %.0f", dist_dir_name(v.distract_dir), std::fabs(v.pitch));
+    }
+  } else if (!timer_paused && raw_state == dms::GEO_ALERT && has_face) {
+    std::snprintf(out, n, "FORWARD");
+  } else if (pose_ok) {
+    const int d = display_dir_from_pose(v.yaw, v.pitch, p.distract_start_deg,
+                                        p.distract_start_deg, mirror);
+    const char* suffix = (v.distract_sec > 0.f) ? " TIMER PAUSED" : "";
+    if (d == 1 || d == 2) {
+      std::snprintf(out, n, "%s %.0f%s", dist_dir_name(d), std::fabs(v.yaw), suffix);
+    } else if (d == 3 || d == 4) {
+      std::snprintf(out, n, "%s %.0f%s", dist_dir_name(d), std::fabs(v.pitch), suffix);
+    } else {
+      std::snprintf(out, n, "FORWARD%s", suffix);
+    }
+  } else {
+    std::snprintf(out, n, "PAUSED");
+  }
+}
+
+// 右侧头部方向圆盘：
+//   圆心 = 校准后的正前方；圆点往左/右、上/下移动表示 yaw/pitch 偏转方向和幅度。
+//   横轴按 yaw_distract_deg、纵轴按 pitch_distract_deg 各自归一化，
+//   所以圆点顶到外圈就代表对应方向达到分心角度阈值。
+//   外圈弧线表示连续大角度偏转的计时进度，满一圈即达到报警时长。
+void draw_head_dial(cv::Mat& img, const cv::Rect& area, const dms::FrameVerdict& v,
+                    bool has_face, const dms::JudgeParams& p, int raw_state) {
+  const int R = std::max(24, std::min(area.width, area.height) / 2 - 7);
+  const cv::Point c(area.x + area.width / 2, area.y + area.height / 2);
+  cv::circle(img, c, R, cv::Scalar(34, 34, 34), -1, cv::LINE_AA);
+
+  // 十字准星和圆心
+  const cv::Scalar axis(72, 72, 72);
+  cv::line(img, cv::Point(c.x - R + 5, c.y), cv::Point(c.x + R - 5, c.y), axis, 1, cv::LINE_AA);
+  cv::line(img, cv::Point(c.x, c.y - R + 5), cv::Point(c.x, c.y + R - 5), axis, 1, cv::LINE_AA);
+  cv::circle(img, c, 2, cv::Scalar(160, 160, 160), -1, cv::LINE_AA);
+
+  // 头姿是否可显示只看 pose_valid（和闭眼/眼睛遮挡解耦）；校准中零点未定仍不显示
+  const bool pose_ok = has_face && v.pose_valid && raw_state != dms::GEO_CALIB;
+  const float yaw_thr = std::max(1.f, p.yaw_distract_deg);
+  const float pitch_thr = std::max(1.f, p.pitch_distract_deg);
+  const bool over_thr =
+      pose_ok && (std::fabs(v.yaw) >= yaw_thr || std::fabs(v.pitch) >= pitch_thr);
+
+  cv::Scalar col(105, 105, 105);
+  if (v.distract_alert) {
+    col = cv::Scalar(60, 60, 235);        // 红：已触发分心报警
+  } else if (over_thr || (pose_ok && v.distract_sec > 0.f)) {
+    col = cv::Scalar(60, 170, 245);       // 橙：进入大角度/正在累计
+  } else if (pose_ok) {
+    col = cv::Scalar(140, 205, 140);      // 绿：正常范围内
+  }
+  cv::circle(img, c, R, col, v.distract_alert ? 4 : 2, cv::LINE_AA);
+
+  // 报警计时弧：12 点方向起顺时针，满圈=持续满 distract_hold_sec
+  if (pose_ok && v.distract_sec > 0.f) {
+    const float hold = std::max(0.1f, p.distract_hold_sec);
+    const double frac = std::min(1.0, static_cast<double>(v.distract_sec / hold));
+    cv::ellipse(img, c, cv::Size(R + 4, R + 4), 0.0, -90.0, -90.0 + 360.0 * frac,
+                col, 3, cv::LINE_AA);
+  }
+
+  // 圆点位置：x 右偏为正，y 低头向下为正；两个方向分别按各自阈值归一化，
+  // 再用最大分量定离圆心的距离，避免斜向还没超阈值就提前顶到外圈。
+  cv::Point dot = c;
+  if (pose_ok) {
+    const float nx = std::max(-1.f, std::min(1.f, v.yaw / yaw_thr));
+    const float ny = std::max(-1.f, std::min(1.f, v.pitch / pitch_thr));
+    const float m = std::max(std::fabs(nx), std::fabs(ny));
+    const float ang = std::atan2(ny, nx);
+    dot.x = c.x + static_cast<int>(std::cos(ang) * R * m);
+    dot.y = c.y + static_cast<int>(std::sin(ang) * R * m);
+    cv::circle(img, dot, 6, cv::Scalar(240, 240, 240), -1, cv::LINE_AA);
+    cv::circle(img, dot, 4, col, -1, cv::LINE_AA);
+  } else {
+    cv::circle(img, dot, 4, cv::Scalar(120, 120, 120), -1, cv::LINE_AA);
+  }
+}
+
+// 顶部数据栏：固定高度 112px，左侧文字状态区 + 右侧头部方向圆盘，不遮挡人脸。
+// 主次：状态/分心角度与方向/报警进度为第一层；PERCLOS 和诊断小字放次要位置。
+constexpr int kBarH = 112;
 
 void draw_status_bar(cv::Mat& bar, const dms::FrameVerdict& v, bool has_face, float ear_base,
-                     float mar_thr, const std::string& note) {
-  bar.setTo(cv::Scalar(26, 26, 26));
-  const double sc = bar.cols / 480.0;
-  const int pad = static_cast<int>(12 * sc);
-  const double fs_mid = 0.42 * sc;
-  const double fs_big = 0.52 * sc;
+                     const dms::JudgeParams& p, const std::string& note,
+                     int raw_state = -1, bool mirror = false) {
+  if (raw_state < 0) raw_state = v.state;
+  bar.setTo(cv::Scalar(24, 24, 24));
+  const int H = bar.rows;
+  // 状态栏高度固定 112px，字号既随宽度放大，又受高度约束，四行始终放得下
+  const double sc = std::min(bar.cols / 480.0, H / 78.0);
+  const int pad = std::max(6, static_cast<int>(12 * sc));
 
-  // ---- 第一行：报警灯 + 瞬时状态 + EAR/MAR，右侧等级 ----
+  // 右侧圆盘区域；左侧文字统一限制在 text_right 以内，不再压到圆盘。
+  const int dial_d = std::min(H - 16, 96);
+  const int dial_w = dial_d + std::max(8, static_cast<int>(10 * sc));
+  const int text_right = bar.cols - dial_w - pad;
+  const int dial_x = bar.cols - pad / 2 - dial_d;
+  draw_head_dial(bar, cv::Rect(dial_x, (H - dial_d) / 2, dial_d, dial_d), v, has_face, p,
+                 raw_state);
+
+  const double fs_small = std::max(0.26, 0.30 * sc);
+  const double fs_mid = std::max(0.30, 0.38 * sc);
+  const double fs_big = std::max(0.36, 0.48 * sc);
+  // 480 宽下大号字只有约 11px 高，用 2px 描边会把笔画糊成一团；宽画面才加粗
+  const int thick_big = sc >= 1.3 ? 2 : 1;
+  const int y1 = static_cast<int>(H * 0.23);
+  const int y2 = static_cast<int>(H * 0.47);
+  const int y3 = static_cast<int>(H * 0.72);
+  const int y4 = static_cast<int>(H * 0.94);
+
+  // ---- 第 1 行：报警灯 + 大号瞬时状态；右侧疲劳等级 ----
   {
-    const int r = std::max(5, static_cast<int>(7 * sc));
-    const int cy = static_cast<int>(22 * sc);
-    cv::circle(bar, cv::Point(pad + r, cy), r, level_color(v.level), -1);
-    cv::circle(bar, cv::Point(pad + r, cy), r, cv::Scalar(240, 240, 240), 1);
+    const int r = std::max(4, static_cast<int>(6 * sc));
+    cv::circle(bar, cv::Point(pad + r, y1 - r / 2), r, level_color(v.level), -1);
+    cv::circle(bar, cv::Point(pad + r, y1 - r / 2), r, cv::Scalar(240, 240, 240), 1);
 
-    char buf[128];
-    int x = pad + 2 * r + static_cast<int>(8 * sc);
-    if (!has_face) {
-      std::snprintf(buf, sizeof(buf), "NO FACE");
-      cv::putText(bar, buf, cv::Point(x, cy + static_cast<int>(7 * sc)),
-                  cv::FONT_HERSHEY_SIMPLEX, fs_big, cv::Scalar(150, 150, 150), 1,
-                  cv::LINE_AA);
-    } else {
-      std::snprintf(buf, sizeof(buf), "%s   EAR %.2f   MAR %.2f%s", state_name(v.state),
-                    v.ear, v.mar, v.mar > mar_thr ? " !" : "");
-      cv::putText(bar, buf, cv::Point(x, cy + static_cast<int>(7 * sc)),
-                  cv::FONT_HERSHEY_SIMPLEX, fs_big, state_color(v.state), 1, cv::LINE_AA);
-    }
+    const char* st = has_face ? state_name(v.state) : "NO FACE";
+    const cv::Scalar scol = has_face ? state_color(v.state) : cv::Scalar(150, 150, 150);
+    const int x = pad + 2 * r + std::max(4, static_cast<int>(8 * sc));
+    cv::putText(bar, st, cv::Point(x, y1), cv::FONT_HERSHEY_SIMPLEX, fs_big, scol, thick_big,
+                cv::LINE_AA);
 
     const char* lvl = v.level >= 3   ? "L3 STOP"
                       : v.level == 2 ? "L2 REST"
                       : v.level == 1 ? "L1 TIRED"
                                      : "L0 OK";
     int base = 0;
-    const cv::Size ts = cv::getTextSize(lvl, cv::FONT_HERSHEY_SIMPLEX, fs_big, 1, &base);
-    cv::putText(bar, lvl, cv::Point(bar.cols - ts.width - pad, cy + static_cast<int>(7 * sc)),
-                cv::FONT_HERSHEY_SIMPLEX, fs_big, level_color(v.level), 1, cv::LINE_AA);
+    const int lw = cv::getTextSize(lvl, cv::FONT_HERSHEY_SIMPLEX, fs_mid, 1, &base).width;
+    cv::putText(bar, lvl, cv::Point(std::max(pad, text_right - lw), y1),
+                cv::FONT_HERSHEY_SIMPLEX, fs_mid, level_color(v.level), 1, cv::LINE_AA);
   }
 
-  // ---- 第二行：PERCLOS 进度条 + 百分比 + 闭眼/哈欠/眨眼 ----
+  // ---- 第 2 行：PERCLOS 进度条 + 百分比 + 闭眼/哈欠/眨眼 ----
   {
-    const int y = static_cast<int>(56 * sc);
-    const int bar_h = std::max(8, static_cast<int>(12 * sc));
-    const int bar_w = static_cast<int>(120 * sc);
-    cv::putText(bar, "PERCLOS", cv::Point(pad, y - static_cast<int>(3 * sc)),
-                cv::FONT_HERSHEY_SIMPLEX, fs_mid, cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
-    const int bx = pad + static_cast<int>(64 * sc);
-    const int by = y - bar_h;
-    cv::rectangle(bar, cv::Rect(bx, by, bar_w, bar_h), cv::Scalar(90, 90, 90), 1);
-    const double p = std::min(1.0, static_cast<double>(v.perclos));
-    if (p > 0.0) {
-      cv::rectangle(bar, cv::Rect(bx, by, static_cast<int>(bar_w * p), bar_h),
+    const int bar_h = std::max(4, static_cast<int>(10 * sc));
+    const int bar_w = std::max(36, static_cast<int>(78 * sc));
+    cv::putText(bar, "PERCLOS", cv::Point(pad, y2), cv::FONT_HERSHEY_SIMPLEX, fs_small,
+                cv::Scalar(190, 190, 190), 1, cv::LINE_AA);
+    const int bx = pad + std::max(48, static_cast<int>(60 * sc));
+    const int by = y2 - bar_h;
+    cv::rectangle(bar, cv::Rect(bx, by, bar_w, bar_h), cv::Scalar(80, 80, 80), 1);
+    const double pct = std::min(1.0, static_cast<double>(v.perclos));
+    if (pct > 0.0) {
+      cv::rectangle(bar, cv::Rect(bx, by, static_cast<int>(bar_w * pct), bar_h),
                     level_color(v.level), -1);
     }
     char buf[128];
-    std::snprintf(buf, sizeof(buf), "%.0f%%", p * 100.0);
-    cv::putText(bar, buf, cv::Point(bx + bar_w + static_cast<int>(6 * sc), y),
-                cv::FONT_HERSHEY_SIMPLEX, fs_mid, cv::Scalar(230, 230, 230), 1, cv::LINE_AA);
+    std::snprintf(buf, sizeof(buf), "%.0f%%", pct * 100.0);
+    cv::putText(bar, buf, cv::Point(bx + bar_w + 4, y2), cv::FONT_HERSHEY_SIMPLEX, fs_small,
+                cv::Scalar(230, 230, 230), 1, cv::LINE_AA);
 
-    // 右对齐，避免在窄画面上被裁掉尾部
-    std::snprintf(buf, sizeof(buf), "closed %.1fs  yawn %d  blink %.0f/m",
-                  v.closed_sec, v.yawn_count, v.blink_per_min);
-    int b2 = 0;
-    const cv::Size t2 = cv::getTextSize(buf, cv::FONT_HERSHEY_SIMPLEX, fs_mid, 1, &b2);
-    cv::putText(bar, buf, cv::Point(bar.cols - t2.width - pad, y),
-                cv::FONT_HERSHEY_SIMPLEX, fs_mid, cv::Scalar(215, 215, 215), 1, cv::LINE_AA);
+    if (raw_state != dms::GEO_INVALID) {
+      std::snprintf(buf, sizeof(buf), "closed %.1fs  yawn %d  blink %.0f/m", v.closed_sec,
+                    v.yawn_count, v.blink_per_min);
+      int base = 0;
+      const int w = cv::getTextSize(buf, cv::FONT_HERSHEY_SIMPLEX, fs_small, 1, &base).width;
+      cv::putText(bar, buf, cv::Point(std::max(pad, text_right - w), y2),
+                  cv::FONT_HERSHEY_SIMPLEX, fs_small, cv::Scalar(195, 195, 195), 1,
+                  cv::LINE_AA);
+    }
   }
 
-  // ---- 第三行：结论 + 排查信息 ----
+  // ---- 第 3 行：分心方向/报警进度（左）+ 实时 yaw/pitch（右）----
   {
-    const int y = static_cast<int>(86 * sc);
-    cv::putText(bar, v.conclusion, cv::Point(pad, y), cv::FONT_HERSHEY_SIMPLEX,
-                fs_big, level_color(v.level), 2, cv::LINE_AA);
+    char dbuf[64];
+    format_dist_status(v, has_face, p, raw_state, mirror, dbuf, sizeof(dbuf));
+    // 与圆盘一致：偏转/有冻结进度为橙，正前方绿色；报警红色
+    cv::Scalar dcol = dist_color(v);
+    const bool timer_paused = has_face && v.pose_valid && raw_state != dms::GEO_CALIB &&
+                              (raw_state != dms::GEO_ALERT || v.mar > p.mar_thr);
+    if (!v.distract_alert && timer_paused) {
+      const int d = display_dir_from_pose(v.yaw, v.pitch, p.distract_start_deg,
+                                          p.distract_start_deg, mirror);
+      dcol = (d != 0 || v.distract_sec > 0.f) ? cv::Scalar(60, 170, 245)
+                                              : cv::Scalar(140, 205, 140);
+    }
+    cv::putText(bar, dbuf, cv::Point(pad, y3), cv::FONT_HERSHEY_SIMPLEX, fs_mid,
+                dcol, v.distract_alert ? thick_big : 1, cv::LINE_AA);
+
+    char abuf[64];
+    // 未校准/没有头姿时角度没有参考零点，和圆盘一样不显示数字，避免误读；
+    // 闭眼、打哈欠、眼睛被遮挡但仍能测头姿时照常显示角度。
+    const bool angle_ok = has_face && v.pose_valid && raw_state != dms::GEO_CALIB;
+    if (angle_ok) {
+      std::snprintf(abuf, sizeof(abuf), "yaw %+.0f  pitch %+.0f", v.yaw, v.pitch);
+    } else {
+      std::snprintf(abuf, sizeof(abuf), "yaw --  pitch --");
+    }
+    int base = 0;
+    const int w = cv::getTextSize(abuf, cv::FONT_HERSHEY_SIMPLEX, fs_small, 1, &base).width;
+    cv::putText(bar, abuf, cv::Point(std::max(pad, text_right - w), y3),
+                cv::FONT_HERSHEY_SIMPLEX, fs_small, cv::Scalar(205, 205, 205), 1,
+                cv::LINE_AA);
+  }
+
+  // ---- 第 4 行：结论大字 + 右侧校准提示/诊断小字 ----
+  {
+    const char* concl = v.distract_alert ? "DISTRACTED" : v.conclusion;
+    const cv::Scalar ccol =
+        v.distract_alert ? cv::Scalar(60, 60, 235)
+                         : (raw_state == dms::GEO_INVALID ? cv::Scalar(170, 170, 170)
+                                                          : level_color(v.level));
+    cv::putText(bar, concl, cv::Point(pad, y4), cv::FONT_HERSHEY_SIMPLEX, fs_big, ccol, thick_big,
+                cv::LINE_AA);
+    int cbase = 0;
+    const int concl_w =
+        cv::getTextSize(concl, cv::FONT_HERSHEY_SIMPLEX, fs_big, thick_big, &cbase).width;
 
     char buf[128];
-    std::snprintf(buf, sizeof(buf), "pitch %.0f  yaw %.0f  base %.2f%s", v.pitch, v.yaw,
-                  ear_base, v.window_full ? "" : "   warm-up");
-    int base = 0;
-    const cv::Size ts = cv::getTextSize(buf, cv::FONT_HERSHEY_SIMPLEX, fs_mid * 0.92, 1, &base);
-    cv::putText(bar, buf, cv::Point(bar.cols - ts.width - pad, y), cv::FONT_HERSHEY_SIMPLEX,
-                fs_mid * 0.92, cv::Scalar(170, 170, 170), 1, cv::LINE_AA);
-
     if (!note.empty()) {
-      cv::putText(bar, note, cv::Point(pad + static_cast<int>(200 * sc), y),
-                  cv::FONT_HERSHEY_SIMPLEX, fs_mid * 0.95, cv::Scalar(90, 230, 90), 1,
-                  cv::LINE_AA);
+      std::snprintf(buf, sizeof(buf), "%s", note.c_str());
+    } else if (v.window_full) {
+      std::snprintf(buf, sizeof(buf), "EAR %.2f MAR %.2f base %.2f", v.ear, v.mar, ear_base);
+    } else {
+      std::snprintf(buf, sizeof(buf), "EAR %.2f MAR %.2f warm-up", v.ear, v.mar);
+    }
+    const cv::Scalar dcol = note.empty() ? cv::Scalar(150, 150, 150) : cv::Scalar(90, 230, 90);
+    int base = 0;
+    int w = cv::getTextSize(buf, cv::FONT_HERSHEY_SIMPLEX, fs_small, 1, &base).width;
+    // 右侧小字给左边结论留位置；太长（calib 回执）就截断，避免两段文字叠在一起
+    const int max_w = text_right - pad - concl_w - std::max(8, static_cast<int>(10 * sc));
+    std::string tail(buf);
+    if (w > max_w) {
+      int ebase = 0;
+      const int ew =
+          cv::getTextSize("..", cv::FONT_HERSHEY_SIMPLEX, fs_small, 1, &ebase).width;
+      while (tail.size() > 2 &&
+             cv::getTextSize(tail, cv::FONT_HERSHEY_SIMPLEX, fs_small, 1, &ebase).width +
+                     ew > max_w) {
+        tail.pop_back();
+      }
+      tail += "..";
+      w = cv::getTextSize(tail, cv::FONT_HERSHEY_SIMPLEX, fs_small, 1, &ebase).width;
+    }
+    if (max_w > 12) {
+      cv::putText(bar, tail, cv::Point(std::max(pad, text_right - w), y4),
+                  cv::FONT_HERSHEY_SIMPLEX, fs_small, dcol, 1, cv::LINE_AA);
     }
   }
 }
 
-// 左上角面板。尺寸随画面宽度收缩，窄画面也能完整显示。
+// 非 ROI 整帧模式：把同一条顶部状态栏贴到画面顶部，保证实时推流和文件输出样式一致。
 void draw_panel(cv::Mat& vis, const dms::FrameVerdict& v, bool has_face, float ear_base,
-                float mar_thr, const std::string& note) {
-  const int w = vis.cols;
-  const int panel_w = std::min(w, 360);
-  const double sc = panel_w / 360.0;
-  const int panel_h = static_cast<int>(176 * std::max(sc, 0.65));
-
-  cv::Mat overlay = vis.clone();
-  cv::rectangle(overlay, cv::Rect(0, 0, panel_w, panel_h), cv::Scalar(20, 20, 20), -1);
-  cv::addWeighted(overlay, 0.62, vis, 0.38, 0, vis);
-
-  const double fs_big = std::max(0.45, 0.62 * sc);
-  const double fs_mid = std::max(0.35, 0.46 * sc);
-  const int pad = static_cast<int>(10 * sc);
-  int y = static_cast<int>(28 * std::max(sc, 0.72));
-
-  // 第一行：瞬时状态 + 两个测量值
-  {
-    char buf[96];
-    if (!has_face) {
-      std::snprintf(buf, sizeof(buf), "NO FACE");
-      cv::putText(vis, buf, cv::Point(pad, y), cv::FONT_HERSHEY_SIMPLEX, fs_big,
-                  cv::Scalar(150, 150, 150), 2, cv::LINE_AA);
-    } else {
-      std::snprintf(buf, sizeof(buf), "%s  EAR %.2f  MAR %.2f%s", state_name(v.state),
-                    v.ear, v.mar, v.mar > mar_thr ? "!" : "");
-      cv::putText(vis, buf, cv::Point(pad, y), cv::FONT_HERSHEY_SIMPLEX, fs_big,
-                  state_color(v.state), 2, cv::LINE_AA);
-    }
-  }
-
-  // 第二行：PERCLOS 进度条
-  y += static_cast<int>(32 * std::max(sc, 0.72));
-  cv::putText(vis, "PERCLOS", cv::Point(pad, y), cv::FONT_HERSHEY_SIMPLEX, fs_mid,
-              cv::Scalar(220, 220, 220), 1, cv::LINE_AA);
-  const int bar_x = static_cast<int>(88 * sc);
-  const int bar_w = std::max(40, panel_w - bar_x - static_cast<int>(52 * sc));
-  const int bar_h = std::max(8, static_cast<int>(13 * sc));
-  const int bar_y = y - bar_h;
-  cv::rectangle(vis, cv::Rect(bar_x, bar_y, bar_w, bar_h), cv::Scalar(90, 90, 90), 1);
-  const double p = std::min(1.0, static_cast<double>(v.perclos));
-  if (p > 0.0) {
-    cv::rectangle(vis, cv::Rect(bar_x, bar_y, static_cast<int>(bar_w * p), bar_h),
-                  level_color(v.level), -1);
-  }
-  {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%.0f%%", p * 100);
-    cv::putText(vis, buf, cv::Point(bar_x + bar_w + 5, y), cv::FONT_HERSHEY_SIMPLEX, fs_mid,
-                cv::Scalar(230, 230, 230), 1, cv::LINE_AA);
-  }
-
-  // 第三行：报警灯 + 等级 + 闭眼时长 + 哈欠次数 + 眨眼频率
-  y += static_cast<int>(30 * std::max(sc, 0.72));
-  const int r = std::max(6, static_cast<int>(9 * sc));
-  cv::circle(vis, cv::Point(pad + r, y - r / 2), r, level_color(v.level), -1);
-  cv::circle(vis, cv::Point(pad + r, y - r / 2), r, cv::Scalar(240, 240, 240), 1);
-  {
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), "L%d  closed %.1fs  yawn %d  blink %.0f/m", v.level,
-                  v.closed_sec, v.yawn_count, v.blink_per_min);
-    cv::putText(vis, buf, cv::Point(pad + 2 * r + 8, y), cv::FONT_HERSHEY_SIMPLEX, fs_mid,
-                cv::Scalar(235, 235, 235), 1, cv::LINE_AA);
-  }
-
-  // 第四行：头部角度与校准基线，便于排查
-  y += static_cast<int>(26 * std::max(sc, 0.72));
-  {
-    char buf[96];
-    std::snprintf(buf, sizeof(buf), "pitch %.0f  yaw %.0f  base EAR %.2f", v.pitch, v.yaw,
-                  ear_base);
-    cv::putText(vis, buf, cv::Point(pad, y), cv::FONT_HERSHEY_SIMPLEX, fs_mid * 0.92,
-                cv::Scalar(185, 185, 185), 1, cv::LINE_AA);
-  }
-
-  // 结论
-  y += static_cast<int>(30 * std::max(sc, 0.72));
-  cv::putText(vis, v.conclusion, cv::Point(pad, y), cv::FONT_HERSHEY_SIMPLEX,
-              fs_big * 1.1, level_color(v.level), 2, cv::LINE_AA);
-
-  if (!v.window_full) {
-    cv::putText(vis, "warm-up", cv::Point(panel_w - static_cast<int>(72 * sc), panel_h - 8),
-                cv::FONT_HERSHEY_SIMPLEX, fs_mid * 0.9, cv::Scalar(150, 150, 150), 1,
-                cv::LINE_AA);
-  }
-
-  // 控制命令回执（校准结果等），几秒后自动消失
-  if (!note.empty()) {
-    cv::putText(vis, note, cv::Point(pad, panel_h - 8), cv::FONT_HERSHEY_SIMPLEX,
-                fs_mid * 0.95, cv::Scalar(90, 230, 90), 1, cv::LINE_AA);
-  }
+                const dms::JudgeParams& p, const std::string& note,
+                int raw_state = -1, bool mirror = false) {
+  const int bh = std::min(kBarH, vis.rows);
+  if (bh <= 0) return;
+  cv::Mat bar = vis(cv::Rect(0, 0, vis.cols, bh));
+  draw_status_bar(bar, v, has_face, ear_base, p, note, raw_state, mirror);
 }
 
 }  // namespace
@@ -527,8 +651,14 @@ class CtrlServer {
         case dms::GeoJudge::CALIB_EYES_NOT_OPEN:
           reply = "FAIL EYES_NOT_OPEN p90=" + std::to_string(judge_.last_calib_p90());
           break;
+        case dms::GeoJudge::CALIB_NOT_FORWARD:
+          reply = "FAIL NOT_FORWARD pitch=" + std::to_string(judge_.last_calib_pitch()) +
+                  " yaw=" + std::to_string(judge_.last_calib_yaw());
+          break;
         default:
-          reply = "FAIL UNSTABLE p90=" + std::to_string(judge_.last_calib_p90());
+          reply = "FAIL UNSTABLE p90=" + std::to_string(judge_.last_calib_p90()) +
+                  " pitch=" + std::to_string(judge_.last_calib_pitch()) +
+                  " yaw=" + std::to_string(judge_.last_calib_yaw());
           break;
       }
     } else if (cmd == "reset") {
@@ -735,6 +865,17 @@ int dms_geo_main(int argc, char** argv) {
     // 关键点默认用 2 号核：0/1 已被检测占满，挤在一起会互相等
     const char* env_core_lm = std::getenv("DMS_CORE_LM");
     landmark.set_core(env_core_lm ? std::atoi(env_core_lm) : 2);
+    // WHENet 与关键点共用 2 号核：两者不并行，顺序推理，避免抢检测核
+    dms::HeadPoseWhenet pose_net(kModelWhenet);
+    const char* env_core_pose = std::getenv("DMS_CORE_POSE");
+    pose_net.set_core(env_core_pose ? std::atoi(env_core_pose) : 2);
+    // 头姿抽帧：默认每 2 帧跑一次 WHENet，中间帧复用上次姿态。
+    // 实时模式 19ms/帧会吃掉近一半预算，抽帧后摊薄到约 9ms，头姿仍足够实时。
+    const char* env_pose_every = std::getenv("DMS_POSE_EVERY");
+    const int pose_every = env_pose_every ? std::max(1, std::atoi(env_pose_every)) : 2;
+    int pose_wait = 0;
+    bool has_pose = false;
+    float pose_last_p = 0.f, pose_last_y = 0.f, pose_last_r = 0.f;
     dms::GeoJudge judge(static_cast<float>(fps_use), params);
 
     // 批量测试用：视频文件没有交互界面，允许缓冲满 2 秒后自动校准一次。
@@ -754,7 +895,7 @@ int dms_geo_main(int argc, char** argv) {
 
     cv::VideoWriter writer;
     if (!out_video.empty()) {
-      // ROI 模式下写出的不是原画面，而是「侧边 + 96 px 状态栏」的合成图。
+      // ROI 模式下写出的不是原画面，而是「侧边 + 状态栏」的合成图。
       // 必须按实际输出尺寸打开，否则 VideoWriter 会静默丢帧、生成空文件。
       const bool writer_roi = pipe_mode && roi_size >= 128;
       const int side = writer_roi ? std::min(roi_size, std::min(W, H)) : 0;
@@ -771,7 +912,7 @@ int dms_geo_main(int argc, char** argv) {
     // 所以实时模式改成「边跑边写」，文件模式下仍先在内存拼好再一次性落盘。
     const std::string csv_header =
         "frame,time_sec,state,ear,mar,pitch,yaw,closed_sec,perclos,yawns,blink_per_min,"
-        "level,conclusion";
+        "level,conclusion,dist_ratio,dist_sec,dist_dir,dist_alert";
     std::vector<std::string> csv_rows;
     std::ofstream csv_live;
     if (cam_mode) {
@@ -801,6 +942,7 @@ int dms_geo_main(int argc, char** argv) {
     int n_timing = 0;
     int prev_level = 0;          // 用于检测等级上升，触发出警留证
     int n_events = 0;            // 已保存的报警截帧数
+    bool prev_dist_alert = false; // 分心告警上升沿，用于留证和日志
 
     // ---- 多路检测流水线 ----
     // 每个工作线程独占一个检测器/NPU 核；关键点、判定与绘制留在主线程。
@@ -940,17 +1082,50 @@ int dms_geo_main(int argc, char** argv) {
         float pts[dms::kLandmarkNum][2];
         lm_ok = landmark.infer(frame, main_face, pts);
         if (lm_ok) {
-          v = judge.update(static_cast<float>(t_sec), main_face, pts, W, H);
-          // 画面做了水平镜像，yaw 的正负含义随之反转；
-          // 这里同步取反，保证「头往左偏」在显示与日志里始终是同一个方向。
-          if (cam_mode) v.yaw = -v.yaw;
+          // 头姿：WHENet 直接回归 yaw/pitch/roll；失败则退回内部几何姿态。
+          // 抽帧复用：只在需要时跑 WHENet，其余帧沿用上次姿态（丢脸后立即重置）。
+          float wp = 0.f, wy = 0.f, wr = 0.f;
+          bool pose_ok = false;
+          bool pose_new = false;
+          if (!has_pose || pose_wait + 1 >= pose_every) {
+            pose_new = true;
+            pose_ok = pose_net.infer(frame, main_face, wp, wy, wr);
+            if (pose_ok) {
+              pose_last_p = wp; pose_last_y = wy; pose_last_r = wr;
+              has_pose = true; pose_wait = 0;
+            }
+          } else {
+            wp = pose_last_p; wy = pose_last_y; wr = pose_last_r;
+            pose_ok = true; ++pose_wait;
+          }
+          const float ext_pose[3] = {wp, wy, wr};
+          v = judge.update(static_cast<float>(t_sec), main_face, pts, W, H,
+                           pose_ok ? ext_pose : nullptr, !pose_new);
+          // 画面做了水平镜像：屏幕右就是驾驶员右，yaw 保持与镜像画面同向
+          // （正=鼻尖朝画面右）；judge 内的左右方向按镜像前口径算，这里交换标签。
+          if (cam_mode) {
+            if (v.distract_dir == 1) v.distract_dir = 2;
+            else if (v.distract_dir == 2) v.distract_dir = 1;
+          }
         }
       }
       if (!lm_ok) {
-        // 关键点失败（遮挡、侧脸过大、裁切越界）：沿用上一帧累计量，仅将瞬时状态标为 INVALID。
-        // 若直接使用默认构造对象，面板会瞬间回到 0% / L0，PERCLOS 曲线出现假归零。
+        has_pose = false;
+        pose_wait = 0;
+        // 人脸丢失或关键点失败：判定器没走 update，这里补上时间推进，
+        // 防止恢复后拿丢脸前的旧计时继续累计（分心误报/疲劳残留）。
+        judge.on_invalid_frame(static_cast<float>(t_sec));
+        // 关键点失败（遮挡、侧脸过大、裁切越界）：沿用上一帧累计量，但瞬时状态和结论
+        // 必须明确标为“无法测量”，不能继续挂旧的分心/疲劳结论。
         v = last;
         v.state = dms::GEO_INVALID;
+        v.invalid_reason = 1;
+        v.conclusion = "CANNOT MEASURE";
+        v.pose_valid = false;
+        v.distract_alert = false;
+        v.distract_dir = 0;
+        v.distract_sec = 0.f;
+        v.level = 0;
       }
       const auto t2 = std::chrono::steady_clock::now();
 
@@ -1002,12 +1177,30 @@ int dms_geo_main(int argc, char** argv) {
       }
       if (lm_ok) prev_level = v.level;
 
+      // 分心告警上升沿：存现场帧 + 终端日志，和疲劳 L1~L3 留证走同一目录。
+      if (lm_ok && v.distract_alert && !prev_dist_alert) {
+        std::printf("  [ALERT] 分心: %s %.1fs (pitch %+.0f yaw %+.0f) frame=%d t=%.1fs\n",
+                    dist_dir_name(v.distract_dir), v.distract_sec, v.pitch, v.yaw, idx,
+                    t_sec);
+        try {
+          std::filesystem::create_directories("outputs/events");
+          char name[160];
+          std::snprintf(name, sizeof(name), "outputs/events/DIST_%s_%05d_%.1fs.jpg",
+                        dist_dir_name(v.distract_dir), idx, t_sec);
+          cv::imwrite(name, frame);
+          ++n_events;
+        } catch (const std::exception&) {
+          // 写盘失败只丢这一张现场图，不影响实时监测
+        }
+      }
+      if (lm_ok) prev_dist_alert = v.distract_alert;
+
       // 摄像头模式下即使没人看也画面板：快照要带面板才有观察价值
       if (v.invalid_reason >= 1 && v.invalid_reason <= 5) ++inv_cnt[v.invalid_reason];
       if (idx > 0 && idx % 300 == 0) {
         const int tot = inv_cnt[1] + inv_cnt[2] + inv_cnt[3] + inv_cnt[4] + inv_cnt[5];
         if (tot > 0) {
-          std::printf("  [invalid] 解算%d 置信%d EAR%d 左右差%d 姿态%d (共%d%%无效)\n",
+          std::printf("  [invalid] 几何%d 置信%d EAR上限%d 眼部几何%d 姿态RMS%d (共%d%%无效)\n",
                       inv_cnt[1], inv_cnt[2], inv_cnt[3], inv_cnt[4], inv_cnt[5],
                       static_cast<int>(100.0 * tot / 300));
         }
@@ -1015,7 +1208,7 @@ int dms_geo_main(int argc, char** argv) {
       }
 
       ctrl.poll(static_cast<float>(t_sec));
-      if (auto_calib && !judge.calibrated() && judge.recent_frames() >= 40) {
+      if (auto_calib && lm_ok && !judge.calibrated() && judge.recent_frames() >= 40) {
         judge.calibrate_now();
       }
 
@@ -1050,25 +1243,25 @@ int dms_geo_main(int argc, char** argv) {
         roi_layout = true;
       }
 
-      if (writer.isOpened() || can_show || cam_mode) {
+      if (writer.isOpened() || can_show || cam_mode || (pipe_mode && vid_fd >= 0)) {
         // 面板用去抖后的状态，内部统计仍用原始判定（两者互不影响）
         dms::FrameVerdict shown = v;
         shown.state = disp.update(v.state, static_cast<float>(t_sec));
 
         const auto td0 = std::chrono::steady_clock::now();
         if (roi_layout) {
-          // 数据与画面分离：上 96 px 状态栏，下方铺画面，互不遮挡
+          // 数据与画面分离：上方固定高度状态栏，下方铺画面，互不遮挡
           canvas.create(roi.rows + kBarH, roi.cols, CV_8UC3);
           // 取 ROI 视图必须落到具名变量：直接传 canvas(rect) 得到的是临时对象，
           // 无法绑定到 cv::Mat&，会编译失败。
           cv::Mat bar = canvas(cv::Rect(0, 0, roi.cols, kBarH));
-          draw_status_bar(bar, shown, lm_ok, judge.ear_base(), params.mar_thr,
-                          ctrl.last_msg(static_cast<float>(t_sec)));
+          draw_status_bar(bar, shown, got, judge.ear_base(), params,
+                          ctrl.last_msg(static_cast<float>(t_sec)), v.state, cam_mode);
           roi.copyTo(canvas(cv::Rect(0, kBarH, roi.cols, roi.rows)));
           vis = &canvas;
         } else {
-          draw_panel(*vis, shown, lm_ok, judge.ear_base(), params.mar_thr,
-                     ctrl.last_msg(static_cast<float>(t_sec)));
+          draw_panel(*vis, shown, got, judge.ear_base(), params,
+                     ctrl.last_msg(static_cast<float>(t_sec)), v.state, cam_mode);
         }
         ms_draw += std::chrono::duration<double, std::milli>(
                        std::chrono::steady_clock::now() - td0).count();
@@ -1119,12 +1312,13 @@ int dms_geo_main(int argc, char** argv) {
         cv::imwrite("outputs/live/last.jpg", frame);
       }
 
-      char row[256];
+      char row[320];
       std::snprintf(row, sizeof(row),
-                    "%d,%.3f,%s,%.4f,%.4f,%.1f,%.1f,%.2f,%.4f,%d,%.0f,%d,%s", idx, t_sec,
-                    state_name(v.state), v.ear, v.mar, v.pitch, v.yaw, v.closed_sec,
-                    v.perclos, v.yawn_count, v.blink_per_min, v.level,
-                    v.conclusion);
+                    "%d,%.3f,%s,%.4f,%.4f,%.1f,%.1f,%.2f,%.4f,%d,%.0f,%d,%s,%.4f,%.2f,%d,%d",
+                    idx, t_sec, state_name(v.state), v.ear, v.mar, v.pitch, v.yaw, v.closed_sec,
+                    v.perclos, v.yawn_count, v.blink_per_min, v.level, v.conclusion,
+                    v.distraction_ratio, v.distract_sec, v.distract_dir,
+                    (int)v.distract_alert);
       if (csv_live.is_open()) {
         csv_live << row << "\n";
         if (idx % 300 == 0) csv_live.flush();   // 定期落盘，中途 Ctrl+C 也不丢太多
@@ -1152,9 +1346,12 @@ int dms_geo_main(int argc, char** argv) {
       }
       if (idx > 0 && idx % 30 == 0) {
         std::printf("  %4d/%4.1fs  %-8s EAR %.2f MAR %.2f  closed %.1fs  PERCLOS %.0f%%  L%d"
-                    "  yawn %d  mar_run %.2fs\n",
+                    "  DIST %.0f%%%s%s  yawn %d  mar_run %.2fs\n",
                     idx, t_sec, state_name(v.state), v.ear, v.mar, v.closed_sec,
-                    v.perclos * 100, v.level, v.yawn_count, v.yawn_run_sec);
+                    v.perclos * 100, v.level, v.distraction_ratio * 100,
+                    v.distract_dir != 0 ? " " : "", 
+                    v.distract_dir != 0 ? dist_dir_name(v.distract_dir) : "",
+                    v.yawn_count, v.yawn_run_sec);
       }
     }
 

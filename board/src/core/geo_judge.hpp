@@ -40,11 +40,19 @@ struct FrameVerdict {
   float ear_l = 0.f;
   float ear_r = 0.f;
   float mar = 0.f;      // 嘴巴张合比
-  float pitch = 0.f;    // 相对校准零点的俯仰角（度，负为低头）
-  float yaw = 0.f;      // 相对校准零点的偏航角（度）
+  float pitch = 0.f;    // 相对校准零点的俯仰角（度，正为低头，负为抬头）
+  float yaw = 0.f;      // 相对校准零点的偏航角（度，正为鼻尖偏向画面右）
+  float roll = 0.f;     // 相对校准零点的歪头角（度，正为画面右侧脸下沉）
+  bool pose_valid = false;  // 本帧头姿是否可用（只看脸/头，和闭眼、眼睛遮挡无关）
 
   // ---- 瞬时状态 ----
   int state = GEO_INVALID;
+
+  // ---- 分心指标（头部偏离前方，独立于 PERCLOS，不并入疲劳分级）----
+  float distraction_ratio = 0.f;  // 窗口内偏离前方时间占比 0~1（仅统计清醒睁眼、非哈欠的有效帧）
+  float distract_sec = 0.f;       // 当前连续大角度偏转（超过分心角）的秒数
+  int distract_dir = 0;           // 0=前方 1=左转 2=右转 3=低头 4=抬头
+  bool distract_alert = false;    // 大角度偏转持续达到 hold 阈值
 
   // ---- 时序累计 ----
   float perclos = 0.f;      // 窗口内闭眼时长占比 0~1（按时间统计，非帧数）
@@ -52,7 +60,7 @@ struct FrameVerdict {
   int yawn_count = 0;       // 窗口内哈欠次数（只记录，不参与报警）
   int blink_count = 0;      // 窗口内眨眼次数
   float yawn_run_sec = 0.f; // 当前连续张嘴累计时长（诊断用）
-  int invalid_reason = 0;   // 无效帧原因：0=有效 1=解算 2=置信 3=EAR 4=左右差 5=姿态
+  int invalid_reason = 0;   // 无效帧原因（仅表示不可观测）：0=有效 1=几何/关键点缺失 2=检测置信度低 3=保留 4=眼部关键点几何异常 5=姿态不可信（重投影误差过大）
   float blink_per_min = 0.f;// 眨眼频率（次/分），疲劳时先升后骤降
   bool window_full = false; // PERCLOS 窗口是否已填满
 
@@ -76,7 +84,7 @@ struct EyeSixIdx {
 struct JudgeParams {
   float ear_close_ratio = 0.40f;   // 闭眼阈 = 基线 × 0.40
   float ear_open_ratio = 0.75f;    // 睁眼阈 = 基线 × 0.75（回滞退出）
-  float ear_min = 0.005f;          // 关键点异常下界（六点式闭眼趋近 0，故取值很低）
+  float ear_min = 0.005f;          // 旧版门控下限；闭眼 EAR 可接近 0，现不再用于有效性判断，保留字段兼容 dms.conf
   float ear_max = 0.50f;           // 关键点异常上界
 
   float mar_thr = 0.50f;           // 张嘴阈值
@@ -106,10 +114,33 @@ struct JudgeParams {
   // 否则清醒状态每分钟约 20 次眨眼即可使 PERCLOS 超过 10%。
   float close_min_sec = 0.50f;
 
-  // 数据有效性门控（度）。与 Euro NCAP 的分心阈值 30/25 不同：
-  // 直接采用会丢弃大量正常低头帧，实测无效帧占比可达 16%。
+  // 角度门限（度）。注意：大角度不是“无效帧”，只用于分心判定；
+  // yaw_max/pitch_max 保留字段兼容 dms.conf，不再参与有效性门控。
   float yaw_max = 40.0f;
   float pitch_max = 40.0f;
+
+  // 分心（头部偏离前方）阈值，参考 GB/T 41797-2022 的保守值：
+  //   左右偏转 ≥45° 持续 ≥3s 判分心；上下偏转 ≥30° 持续 ≥3s 判分心。
+  //   偏离前方（起算角）≥15° 即计入时间占比，但不单独报警。
+  // 仅在“有效帧 + 清醒睁眼 + 非张嘴/哈欠”时累计分心计时；打哈欠会抬头/闭眼，
+  // 不能算成分心。短暂眨眼/无效帧在 blink_max_sec 内冻结进度，超时才清零。
+  float distract_start_deg = 15.0f;   // 起算偏转角
+  float distract_exit_deg = 11.0f;    // 回到正前方阈值（回差，小于起算角）
+  float yaw_distract_deg = 45.0f;     // 左右转头分心角
+  float pitch_distract_deg = 30.0f;   // 低头/抬头上限角
+  float distract_hold_sec = 3.0f;     // 大角度偏转持续阈值
+  float distract_window_sec = 30.0f;  // DIST 统计窗口（与 PERCLOS 的 60s 分开）
+
+  // 校准姿态要求：按自然坐姿取零点，不要求抬头挺胸。
+  // 摄像头安装俯仰角会直接体现在绝对 pitch 里，所以 pitch 只拦截极端姿态；
+  // 真正要保证的是取样期间头部稳定。
+  float calib_yaw_max_deg = 25.0f;     // 校准期 |yaw| 上限（排除明显扭头）
+  float calib_pitch_max_deg = 60.0f;   // 校准期 |pitch| 上限（只排除极端抬/低头）
+  float calib_pose_jitter_max_deg = 6.0f;  // 校准期 pitch/yaw 的 p90-p10 上限
+
+  // 相机水平视场角（度）。0 表示沿用旧的固定 f=192 近似；
+  // 标定或查到镜头视场后填这里，会按每帧人脸裁剪边长换算真实焦距。
+  float cam_hfov_deg = 0.0f;
 };
 
 class GeoJudge {
@@ -127,8 +158,17 @@ class GeoJudge {
   // img_w/h: 原图尺寸，用于构造相机内参做 solvePnP
   //
   // 未完成校准时 state 恒为 GEO_CALIB，level 恒为 0。
+  // ext_pose 非空时为外部姿态模型输出的 [pitch, yaw, roll]（度，项目符号约定，
+  // 非镜像画面），此时不再用 106 点内部几何算角度；为空则退回内置几何姿态。
+  // ext_pose_hold=true 表示这一帧沿用上一帧的外部位姿（抽帧复用），不重复平滑、
+  // 也不让同一份原始值连算两次“跳变确认”。
   FrameVerdict update(float t_sec, const Face& face, const float pts[kLandmarkNum][2],
-                      int img_w, int img_h);
+                      int img_w, int img_h,
+                      const float* ext_pose = nullptr, bool ext_pose_hold = false);
+
+  // 人脸丢失或关键点推理失败时主循环不会调用 update；这里补上时间推进，
+  // 让暂停/连续计时知道已经过去多久，避免恢复后拿丢脸前的旧进度继续累计。
+  void on_invalid_frame(float t_sec);
 
   // ---- 手动校准 ----
   // 基线不再由程序自动取「开头若干帧」，而由使用者确认后触发：
@@ -138,7 +178,8 @@ class GeoJudge {
     CALIB_OK = 0,
     CALIB_NO_FACE,          // 有效帧太少（人不在画面里）
     CALIB_EYES_NOT_OPEN,    // 闭眼帧占比过高，或整体太暗
-    CALIB_UNSTABLE,         // 关键点抖动过大
+    CALIB_UNSTABLE,         // 关键点/头部姿态抖动过大
+    CALIB_NOT_FORWARD,      // 校准期没有正对前方（俯仰/偏航超限）
   };
   // 用最近约 2 秒的缓存帧做一次校准，返回结果；未通过时不改动既有基线
   CalibResult calibrate_now();
@@ -146,6 +187,8 @@ class GeoJudge {
   void reset_calib();
   int recent_frames() const { return static_cast<int>(recent_.size()); }
   float last_calib_p90() const { return last_p90_; }
+  float last_calib_pitch() const { return last_calib_pitch_; }
+  float last_calib_yaw() const { return last_calib_yaw_; }
 
   bool calibrated() const { return calibrated_; }
   float ear_base() const { return ear_base_; }
@@ -156,10 +199,12 @@ class GeoJudge {
   // 与 dlib / MediaPipe 的做法一致，闭眼时上下睑合拢，数值趋近 0。
   // 只依赖该眼 6 个点的索引，更换关键点模型时改 EyeSixIdx 即可。
   static float calc_ear(const float pts[kLandmarkNum][2], const EyeSixIdx& e);
+  static float calc_eye_width(const float pts[kLandmarkNum][2], const EyeSixIdx& e);
   static float calc_mar(const float pts[kLandmarkNum][2]);
-  // 5 点 solvePnP 求头部欧拉角，失败返回 false
-  static bool calc_head_pose(const Face& face, int img_w, int img_h, float& pitch,
-                             float& yaw);
+  // 分心计时遇闭眼/张嘴/无效帧：短暂冻结，超过一次眨眼最长时长才清零
+  void advance_distract_pause(float dt);
+  // 无效帧推进连续疲劳/眨眼/哈欠计时，防止跨缺测续命
+  void advance_invalid_gap(float dt);
 
   float fps_;
 
@@ -168,11 +213,29 @@ class GeoJudge {
   float ear_base_ = 0.f;
   float pitch_zero_ = 0.f;
   float yaw_zero_ = 0.f;
+  float roll_zero_ = 0.f;
   float sess_sec_ = 0.f;           // 已处理时长，用于把眨眼次数换算成「次/分」
-  struct Sample { float t, ear, pitch, yaw; };
+  struct Sample { float t, ear, pitch, yaw, roll; };
   std::deque<Sample> recent_;      // 最近 2 秒的有效帧，供手动校准取样
   float last_p90_ = 0.f;           // 上次校准取样算出的 p90，用于失败时给出实测值
+  float last_calib_pitch_ = 0.f;   // 上次校准取样的俯仰中位数（诊断用）
+  float last_calib_yaw_ = 0.f;     // 上次校准取样的偏航中位数（诊断用）
   float last_t_ = -1.f;            // 上一帧时刻，用来算真实帧间隔
+
+  // 姿态平滑：速度自适应 One Euro 滤波。头不动时压低噪声，转头时随速度放宽、
+  // 减少滞后；单帧超过 25° 的尖峰直接挡住，不写入滤波状态。
+  struct OneEuro {
+    bool init = false;
+    float x = 0.f, dx = 0.f;
+  };
+  OneEuro pitch_f_, yaw_f_, roll_f_;
+  float smooth_pitch_abs_ = 0.f;
+  float smooth_yaw_abs_ = 0.f;
+  float smooth_roll_abs_ = 0.f;
+  float last_pose_t_ = -1.f;
+  int pose_jump_hold_ = 0;       // 单帧大跳变先压住，连续两帧同向才确认为真实转头
+  bool has_smooth_pose_ = false;
+  bool pose_fallback_ = false;   // 当前是否处于无眉降级模式（切模式时重置滤波）
 
 
   // PERCLOS 按「时间」统计而不是数帧：摄像头帧率会漂（标称 30、实际 27~29），
@@ -205,6 +268,20 @@ class GeoJudge {
   // 报警保持：降级必须等够 kHoldSec[hold_level_] 才允许
   int hold_level_ = 0;
   float hold_t_ = 0.f;             // 上一次等级变化（升级或允许降级）的时刻
+
+  // ---- 分心（头部偏离前方）时序状态 ----
+  struct DistEnt {
+    float t;    // 该帧时刻
+    float dt;   // 该帧占用时长
+    bool off;   // 是否偏离前方（超过起算角）
+  };
+  std::deque<DistEnt> dist_hist_;  // 最近 window_sec 内可用于分心统计的有效帧
+  float distract_run_sec_ = 0.f;   // 当前连续大角度偏转时长
+  float distract_gap_sec_ = 0.f;   // 有效帧里短暂回到阈值内的容忍计时
+  float distract_pause_sec_ = 0.f; // 闭眼/张嘴/无效帧的暂停计时（短暂眨眼冻结，超时才清零）
+  float invalid_gap_sec_ = 0.f;    // 连续无效帧累计时长（超过容忍就清掉旧疲劳/眨眼状态）
+  int distract_dir_ = 0;           // 当前大角度偏转方向（带回差）
+  int off_dir_ = 0;                // 当前轻度偏离方向（带回差，用于显示/DIST）
 };
 
 }  // namespace dms
