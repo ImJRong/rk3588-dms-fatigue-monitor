@@ -1,162 +1,222 @@
 # 使用说明
 
-项目概览与快速开始见根目录 `README.md`，本文为完整使用说明：参数、流程、推流与模型转换。
+项目概览与快速开始见根目录 `README.md`，本文为完整使用说明：部署、参数、校准、状态栏、推流与模型转换。
 平台为 Orange Pi 5 Plus（RK3588），Python 原型在 `research/`，板端 C++ 在 `board/`。
 
-判定使用 EAR / MAR / 头部角度等可测量，不使用分类模型。依据见 `geometric_rules.md`。
+主链路：
 
 ```
-视频帧 → YuNet 检测人脸 → 2d106det 取 106 关键点 → EAR / MAR / 头姿 → 分级 L0–L3
+视频帧 → YuNet 检测人脸（双 NPU 核）
+       → 2d106det 取 106 关键点（NPU 核 2）
+       → WHENet 回归头姿（NPU 核 2，默认每 2 帧）
+       → EAR / MAR + GeoJudge
+       → L0–L3 疲劳 + DIST 分心 + 112px 状态栏/圆盘
 ```
+
+疲劳判定使用 EAR / MAR / 头姿等可测量与时序规则，不使用疲劳分类模型；头姿使用 WHENet 回归模型。
+判据推导见 [`geometric_rules.md`](geometric_rules.md)。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `research/` | Python 原型与训练脚本 |
+| `research/` | Python 原型与阈值推导脚本 |
 | `board/` | 板端 C++ 源码与 CMake 工程 |
-| `configs/dms.conf` | 判定阈值配置 |
-| `models/` | RKNN 模型 |
-| `tools/` | 模型转换、推流、查看器、诊断脚本 |
-| `docs/` | 判据推导、进度记录 |
+| `configs/dms.conf` | 判定阈值配置（缺失项用代码默认值） |
+| `models/` | RKNN 模型与 ONNX 源模型，清单见 [`models/README.md`](../models/README.md) |
+| `tools/` | 模型转换、推流、观看器、诊断脚本 |
+| `docs/` | 判据推导、架构、进度与部署记录 |
 
 ## 环境
 
-Python 侧（PC）：Miniconda 环境 `yolo`。
+板端（Ubuntu 22.04）：
 
-| 包 | 版本 |
-|---|---|
-| Python | 3.11.16 |
-| opencv-python | 5.0.0.93 |
-| onnxruntime | 1.30.0 |
-| numpy | 2.4.6 |
-| matplotlib | 3.11.2 |
-
-模型转换依赖 rknn-toolkit2 2.5.0，需在 Linux 环境（如 WSL）中安装，Windows 侧没有。
-
-## Python 原型
-
-视频放 `data/videos/`，自拍验证图放 `data/selfie/`。`data/` 是自备素材目录，不在仓库内，需自行创建。
-
-```
-conda activate yolo
-
-python src\05_geo_judge.py test3              :: 主入口，参数为视频名，不带扩展名
-python src\05_geo_judge.py test3 --no-video   :: 只出 CSV
-python src\05_geo_judge.py test3 --calib 2    :: 校准时长改为 2 秒
-```
-
-输出至 `outputs/geo/`：`<名字>_geo.mp4` 为带面板的视频，`<名字>_frame.csv` 为逐帧数据。
-
-关键点质量检查（更换摄像头或光照条件后先执行）：
-
-```
-python tools\check_landmark.py path\to\video.mp4
-python tools\check_landmark.py path\to\photos
-```
-
-输出至 `outputs/landmark/`，每张图为三联：原图带框 / 网络输入 192×192 / 106 点。
-
-## 判定规则
-
-| 指标 | 阈值 | 说明 |
+| 组件 | 版本 | 说明 |
 |---|---|---|
-| 睁眼基线 | 人工校准 | 按 `C` 触发，取最近 2 秒 EAR 的 p90，因人而异 |
-| 闭眼阈 | 基线 × 0.40 | 低于阈值且持续 0.5 秒确认为闭眼 |
-| 回滞退出 | 基线 × 0.75 | 回升至此值才算睁眼，仅用于显示去抖 |
-| 闭眼最短时长 | 0.50 秒 | 更短计为眨眼，不计入 PERCLOS |
-| 张嘴（MAR） | 0.50，持续 1.2 秒 | 哈欠只记录，不单独报警（Euro NCAP F-05） |
-| L1 轻度 | 连续闭眼 2 秒 | 微睡眠通用阈值 |
-| L2 中度 | 连续闭眼 3 秒，或 PERCLOS ≥ 15% | PERCLOS 路径需保持 5 秒 |
-| L3 重度 | 连续闭眼 5 秒，或 PERCLOS ≥ 30% | PERCLOS 路径需保持 3 秒 |
-| 报警保持 | L1 6 s / L2 8 s / L3 10 s | 升级立即生效，降级需满足保持时长 |
+| gcc / g++ | 11 | `sudo apt install build-essential` |
+| CMake | ≥ 3.16 | `sudo apt install cmake` |
+| OpenCV | 4.5.4 | `sudo apt install libopencv-dev` |
+| librknnrt | 2.5.0 | Rockchip `rknpu2` 运行库，拷到 `/usr/lib/` |
+| ffmpeg | 4.4.2 | 推流与离线转码，需含 libx264 |
 
-PERCLOS 三项口径约定：
+Python 原型在 PC 上使用 Miniconda 环境 `yolo`（Python 3.11、opencv-python、onnxruntime、numpy、matplotlib）。
+模型转换依赖 rknn-toolkit2 2.5.0，需在 Linux 环境（如 WSL 或板端）安装。
 
-1. 按时间统计，不按帧数。分子为窗口内已确认闭眼总时长，分母恒为窗口时长（60 秒）。按帧统计会随帧率漂移，掉帧越多低估越严重。
-2. 眨眼不计入。闭合短于 0.5 秒只计为眨眼；否则清醒状态每分钟约 20 次眨眼即可使 PERCLOS 超过 10%。
-3. 统计使用当帧真实比较值，显示使用回滞状态。两者混用会使半睁状态锁死为闭眼，闭眼时长虚高。
+## 编译与运行
 
-### EAR 六点式
-
-```
-EAR = (|上睑左 − 下睑左| + |上睑右 − 下睑右|) / (2 × 眼角距)
+```bash
+cd ~/dms
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j8
 ```
 
-每只眼取 4 个轮廓点与 2 个眼角，索引固定。已用标注图逐点核对，并在 244 个样本上验证左右顺序无违反。
+默认 Release；Debug 不做优化，推理耗时增加数倍。
 
-| 部位 | 画面左眼 | 画面右眼 |
+```bash
+# 离线处理：输出整帧 W×H，顶部叠加 112px 状态栏
+./build/dms_geo path/to/video.mp4 outputs/video_geo.mp4
+
+# 离线 ROI 输出：输出 480×(480+112) = 480×592，需要管道模式
+DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /tmp/test3.mp4 0 > /dev/null
+
+# 实时摄像头：先按 C 校准
+./build/dms_geo 0
+
+# 模型体检
+./build/dms_probe models/face_detection_yunet_2023mar.rknn path/to/photos
+```
+
+`dms_geo` 参数：`<视频路径|设备号|-> [输出 mp4] [fps]`；输出填 `-` 表示不写视频。
+不设 `DMS_PIPE` 时离线输出整帧 `W×H`，状态栏直接贴顶（`draw_panel`），不做 ROI 裁剪。
+
+### 常用环境变量
+
+| 变量 | 默认 | 说明 |
 |---|---|---|
-| 眼角 | 35、39 | 89、93 |
-| 上睑 | 41、42 | 95、96 |
-| 下睑 | 36、37 | 90、91 |
-| 不使用 | 33、34、38、40 | 87、88、92、94 |
+| `DMS_PIPE` | 未设置 | 管道模式：处理后的帧写 stdout，日志写 stderr；ROI 合成仅在此时生效 |
+| `DMS_ROI` | 0 | ROI 边长（像素）；管道模式且 ≥128 时输出 `side × (side+112)` |
+| `DMS_AUTO_CALIB` | 未设置 | 文件/测试用：`lm_ok` 且缓存有效帧 ≥40 时自动校准一次 |
+| `DMS_DET_WORKERS` | 2 | YuNet 检测线程数（1–2） |
+| `DMS_CORE_DET` | 0 | 检测首核，第二路自动用下一核 |
+| `DMS_CORE_LM` | 2 | 2d106det 绑定 NPU 核 |
+| `DMS_CORE_POSE` | 2 | WHENet 绑定 NPU 核（默认与关键点共用） |
+| `DMS_POSE_EVERY` | 2 | WHENet 每 N 帧推理一次，中间帧复用上次姿态 |
+| `DMS_W` / `DMS_H` / `DMS_FMT` | 640 / 480 / YUYV | 摄像头分辨率与像素格式；720p 用 `1280/720/MJPG` |
+| `DMS_BUFS` | 2 | V4L2 采集缓冲帧数 |
 
-不使用的点：33/87、40/94 为极值点，抖动最大且离弦最远；34/38、88/92 为眼球中心，仅半数样本重合，输出不稳定。
+阈值配置文件路径固定为运行目录下的 `configs/dms.conf`，没有环境变量覆盖入口。
 
-采用六点式的原因：原方案取「其余 8 点到眼角连线距离的均值」，其中靠近眼角的 4 个点在闭眼时几乎不动，抬高了均值，闭眼仅降至 0.14。改为六点式后闭眼降至 0.00、睁眼 0.21，差约 20 倍，阈值可回归标准比例。
+## 校准
 
-### 眨眼频率
+实时模式默认未校准，顶部显示 `WAIT CALIB`，所有帧状态为 `CALIB`。校准需要人工确认：
 
-闭合时长落在 0.08–0.40 秒记为一次眨眼；更短视为掉帧噪声，更长属于微睡、不计数。统计最近 60 秒次数换算为次/分。正常 15–20，疲劳时先升高（20 以上）后骤降（8 以下）。该指标仅作参考，不参与分级：现有视频为自拍与合成素材，眨眼节奏与真人不同。
+- 按 `C` 或 TCP 5001 发送 `calib`：取最近约 2 秒缓存的有效帧做质检，通过后写入基线并记录头姿零点
+- 按 `R` 或发送 `reset`：清空校准、基线、零点、PERCLOS 历史、次数统计和分心状态
 
-### 阈值配置
+校准要求与质检（详见 `geometric_rules.md` 第五节）：
 
-阈值集中在 `configs/dms.conf`，修改后重跑即可，无需重新编译：
+1. 画面中有效帧 ≥15；正对镜头、眼睛睁开、头部稳定约 2 秒
+2. 睁眼基线不是固定值，取 `p90(EAR)`；角度零点取 pitch/yaw/roll 的中位数
+3. 质检失败返回 `NO_FACE` / `EYES_NOT_OPEN` / `UNSTABLE` / `NOT_FORWARD`，不覆盖既有基线
+4. 配置文件阈值：`calib_yaw_max_deg=25`、`calib_pitch_max_deg=60`、`calib_pose_jitter_max_deg=6`
+
+离线批量测试可加 `DMS_AUTO_CALIB=1` 自动校准一次；实时模式不要自动校准，避免把闭眼/歪头取样成基线。
+
+## 判定规则摘要
+
+| 指标 | 默认阈值 | 说明 |
+|---|---|---|
+| 睁眼基线 | 最近约 2 秒 p90 | 人工校准 / 离线自动校准 |
+| 闭眼阈 | 基线 × 0.40 | 低于阈值且累计 0.5 秒确认闭眼，回溯计入 PERCLOS |
+| 回滞退出 | 基线 × 0.75 | 只影响显示状态 |
+| 眨眼 | 0.08–0.40 秒 | 只计数，不进 PERCLOS |
+| 哈欠 | MAR > 0.50 持续 1.2 秒 | 一次事件只计一次，允许 0.35 秒中断；不参与分级 |
+| L1 | 连续闭眼 2 秒 | 轻度疲劳 |
+| L2 | 连续闭眼 3 秒；或 PERCLOS ≥ 15% 持续 5 秒 | 任一满足 |
+| L3 | 连续闭眼 5 秒；或 PERCLOS ≥ 30% 持续 3 秒 | 任一满足 |
+| 报警保持 | L1 6 s / L2 8 s / L3 10 s | 升级立即，降级需等保持时长 |
+| 分心起算 | 偏离前方 ≥ 15° | 计入 30 秒窗口 `dist_ratio`，占比本身不报警 |
+| 分心告警 | yaw ≥ 45° 或 pitch ≥ 30°，持续 3 秒 | 方向文字显示进度，满 3 秒显示 `DISTRACTED` |
+
+分心计时仅在有效、清醒睁眼、非张嘴帧累计；闭眼/哈欠/无效帧时冻结，0.40 秒内恢复继续，超过清零。
+普通眨眼不会清零已累计进度。完整公式、门控与暂停规则见 [`geometric_rules.md`](geometric_rules.md)。
+
+## 输出布局
+
+顶部状态栏固定高 112px，左侧四行文字 + 右侧头部方向圆盘：
 
 ```
-ear_close_ratio = 0.40
-ear_open_ratio  = 0.75
-close_min_sec   = 0.50
-microsleep_sec  = 2.00
-window_sec      = 60.0
+● ALERT                         L0 OK     ╭───────╮
+PERCLOS ████░░░░ 12%  closed 0.1s yawn 0 blink 24/m  │   ●   │  ← 圆点偏移=方向/幅度
+FORWARD                               yaw +1 pitch -2 │       │  ← 外圈+进度弧=分心计时
+NORMAL DRIVING                  EAR 0.18 MAR 0.27 ...╰───────╯
 ```
 
-文件缺失时使用代码内置默认值。
+- 第 1 行：状态灯 + 瞬时状态（`ALERT` / `CLOSED` / `YAWN` / `NO FACE`）+ 等级（`L0 OK` / `L1 TIRED` / `L2 REST` / `L3 STOP`）
+- 第 2 行：PERCLOS 条与百分比 + `closed`（连续闭眼秒数）/ `yawn`（60 秒内次数）/ `blink`（次/分）
+- 第 3 行：分心状态 + 角度读数
+  - `FORWARD`：正前方；`LEFT 20` / `RIGHT 18` / `DOWN 12` / `UP 10`：偏离方向与角度
+  - `LEFT 1.2/3.0s`：同方向大角度偏转累计中；`ALERT LEFT 3.0s`：已达到 3 秒（方向名随实际方向变化）
+  - `TIMER PAUSED`：仅在已有累计进度（`distract_sec > 0`）且当前闭眼/张嘴/无效时出现；普通眨眼无进度不显示
+  - `yaw +1 pitch -2`：实时角度；未校准或头姿不可用时 `yaw -- pitch --`
+- 第 4 行：结论大字 + 小字
+  - 结论：`NORMAL DRIVING` / `TAKE A REST` / `REST SOON` / `STOP NOW` / `DISTRACTED` / `CANNOT MEASURE`
+  - 小字：`EAR 0.18 MAR 0.27 base 0.19`（窗口填充后），或 `warm-up`，或校准/控制口回执
+- 右侧圆盘：横轴按 45°、纵轴按 30° 归一化；圆点位置表示 yaw/pitch 方向和幅度。外圈颜色：绿=正前/正常，橙=大角度偏转或计时中，红=分心告警，灰=无有效头姿。橙色进度弧 12 点起顺时针，满一圈=持续满 3 秒
 
-### 显示去抖
+显示文字有 0.25 秒最短驻留与严重度优先，仅用于大字状态防抖；`TIMER PAUSED`、圆盘和角度数字使用未去抖的原始状态。
+闭眼或打哈欠时，只要 WHENet 仍给出头姿，`yaw/pitch` 和圆盘继续显示，不会暂停角度检测。
 
-面板状态文字经两层处理，不影响内部统计：
+### 输出文件与快照
 
-1. 最短驻留 0.25 秒：状态切换后至少显示该时长。
-2. 严重度优先：闭眼、哈欠可立即覆盖清醒，反向切换需满足驻留时间。
+| 输出 | 路径 | 说明 |
+|---|---|---|
+| 离线视频 | 参数指定 mp4 | 不设 `DMS_PIPE` 为整帧 `W×H` 贴状态栏；设 `DMS_PIPE` + `DMS_ROI>=128` 为 `side × (side+112)` |
+| 离线 CSV | `outputs/<视频名>_geo.csv` | 逐帧判定结果 |
+| 实时 CSV | `outputs/live_frames.csv` | 实时逐帧结果 |
+| 事件图 | `outputs/events/L{级别}_{帧号}_{时间}s.jpg`、`DIST_{方向}_{帧号}_{时间}s.jpg` | 等级上升/分心告警时保存 |
+| 实时快照 | `outputs/live/last.jpg` | 摄像头非管道模式每 3 帧写入原始帧（不含状态栏） |
 
-### 报警留证
-
-等级上升时自动保存一帧至 `outputs/events/L{级别}_{帧号}_{时间}.jpg`。误报是 DMS 排查成本最高的问题，无现场图时只能依赖 CSV 反推。
-
-## 安装角度
-
-镜头略低于人眼、向上仰 10–20° 时判定最稳定，实测优于正对与俯视。
-
-低头时眼睑在画面中的垂直投影被压缩，EAR 近似按 cos(俯仰角) 衰减；俯视角越大，越容易把「睁眼低头」判为闭眼。镜头仰视时人眼相对镜头平视或略抬，眼部投影不被压缩。车载 DMS 摄像头装于转向柱或仪表台，天然为仰视。
-
-## 处理流水线
-
-检测与「关键点 + 判定 + 绘制」分线程并行，检测一侧用两个 NPU 核：
+CSV 表头：
 
 ```
-检测线程 A（NPU 核 0）：第 N+1 帧
-检测线程 B（NPU 核 1）：第 N+2 帧
-主线程    （NPU 核 2）：第 N 帧的关键点 → 判定 → 绘制 → 编码
+frame,time_sec,state,ear,mar,pitch,yaw,closed_sec,perclos,yawns,blink_per_min,level,conclusion,dist_ratio,dist_sec,dist_dir,dist_alert
 ```
 
-文件模式队列容量 2、按帧号消费，一帧不丢；摄像头容量 1，写满丢旧帧，避免排队转化为画面延迟。
-单帧延迟不变，检测吞吐翻倍。绑核可用 `DMS_CORE_DET` / `DMS_CORE_LM` 覆盖，`DMS_DET_WORKERS=1`
-退回单检测线程。
+摄像头模式画面做水平镜像，`dist_dir` 的左右标签已交换以与镜像画面一致；文件模式保持原画面口径（`yaw>0` 标为 `LEFT`）。
+`dist_dir`：0=前方，1=左，2=右，3=下（低头），4=上（抬头）。
 
-实测（板端，文件输入）：
+### 控制口
 
-| 项 | 1280×720 | 720×1280 | 480×854 |
-|---|---|---|---|
-| 检测（单核） | 17.2 ms | 19.3 ms | 23.5 ms |
-| 检测（双核，每帧分摊） | 7.0 ms | 8.6 ms | 10.2–11.0 ms |
-| 关键点 | 4.6 ms | 4.5 ms | 4.8–4.9 ms |
-| 单帧 | 9.0 ms（111 fps） | 10.3 ms（97 fps） | 11.1–12.0 ms（84–90 fps） |
+TCP 5001，单行文本协议，一次连接一条命令：
 
-摄像头模式下处理快于采集，输出帧率由相机决定。
+```bash
+echo calib  | nc <板端IP> 5001   # 质检并校准，返回 OK base=... thr=... 或错误码
+echo reset  | nc <板端IP> 5001   # 清空校准与累计状态
+echo status | nc <板端IP> 5001   # 返回校准/基线/角度/分心状态
+```
 
-摄像头上限（ffmpeg 裸采，与判定程序无关）：
+浏览器页面上的 `C` / `R` 按钮经 `tools/ctrl_page.py` 转发同一协议。
+
+## 推流
+
+编码为 libx264 zerolatency，单进程完成编码与封装，无中间 FIFO；`DMS_ENC=mpp` 可切回 MPP 硬编链路。
+
+| 方式 | 板端命令 | 观看端 |
+|---|---|---|
+| 局域网窗口 | `sh tools/vpu_udp.sh [default\|720p]` | PC 上 `python tools/udp_view.py` |
+| 浏览器 | `sh tools/vpu_browser.sh [default\|720p]` | `http://<板端IP>:8081`（MediaMTX WebRTC） |
+
+| 命令 | 采集 | 输出（含 112px 状态栏） | 码率 | 时间戳帧率 |
+|---|---|---|---|---|
+| `sh tools/vpu_udp.sh` | 640×480 YUYV | 480×592 | 3 Mbps | 30 |
+| `sh tools/vpu_udp.sh 720p` | 1280×720 MJPG | 720×832 | 6 Mbps | 25 |
+
+ROI 边长跟随采集短边，两种模式取景一致，仅分辨率不同；`DMS_ROI=0` 输出整幅画面（判定始终用整幅画面，ROI 只影响传输内容）。
+单项参数可用环境变量覆盖：`DMS_ROI` / `DMS_BPS` / `DMS_GOP` / `DMS_FPS` / `DMS_PRESET` / `DMS_ENC` / `DMS_DEST` / `DMS_W` / `DMS_H` / `DMS_FMT`。`sh tools/vpu_udp.sh help` 查看用法。
+
+默认目标为 `127.0.0.1:5000`，跨机推流须显式指定：
+
+```bash
+DMS_DEST=<pc-ip>:5000 sh tools/vpu_udp.sh 720p
+python tools/udp_view.py --ctrl-host <board-ip>
+```
+
+关键帧间隔 15 帧（25 fps 下约 0.6 秒）。间隔过大时丢包后需等待下一个 I 帧才恢复，表现为画面冻结。
+
+## 性能（当前版本，含 WHENet）
+
+| 项 | 数值 | 口径 |
+|---|---|---|
+| 实时采集帧率 | 28.4–28.5 fps | 640×480 YUYV，板端 live 日志（2026-12-17） |
+| 检测（双核分摊） | 11.6 ms/帧 | 同上 |
+| 关键点 + WHENet（每 2 帧） | 16.4 ms/帧 | 同上，WHENet 与关键点共用核 2 |
+| 绘制 | 0.9–1.1 ms/帧 | 同上 |
+| 离线 test3 | 30.0 ms/帧（检测 18.5 + 关键点/WHENet 11.5） | 720×1280，1400 帧，ROI 管道 |
+
+检测与后处理分线程并行，不能把各段数字简单相加；实际输出帧率由视频源/相机决定。数值随 CPU 调频策略浮动。
+
+摄像头裸采上限（与判定程序无关）：
 
 | 格式 | 分辨率 | 实测 |
 |---|---|---|
@@ -166,123 +226,36 @@ window_sec      = 60.0
 | YUYV | 960×544 | 20.8 fps |
 | YUYV | 800×480 | 23.4 fps |
 
-仅 640×480 YUYV 可跑满 30 fps，其余分辨率受相机与 MJPG 解码限制。720p@30 在本硬件上不可达，与算法无关。
-
-## 板端
-
-### 编译
-
-```
-cd ~/dms
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j8
-```
-
-### 运行
-
-```
-./build/dms_geo path/to/video.mp4 outputs/video_geo.mp4       # 离线处理文件
-./build/dms_geo 0                                             # 实时，需先校准
-```
-
-`dms_probe` 用于模型体检：加载 .rknn，打印输入输出，验证推理结果。更换模型或板卡时先执行。
-
-### 推流
-
-编码为 libx264 zerolatency，单进程完成编码与封装，无中间 FIFO。`DMS_ENC=mpp` 可切回 MPP 硬编链路。
-
-| 方式 | 板端 | 观看端 |
-|---|---|---|
-| 局域网窗口 | `sh vpu_udp.sh` | `python tools/udp_view.py` |
-| 浏览器 | `sh vpu_browser.sh` | `http://<板端IP>:8081` |
-
-| 命令 | 采集 | 输出 | 码率 | 时间戳帧率 |
-|---|---|---|---|---|
-| `sh vpu_udp.sh` | 640×480 YUYV | 480×576 | 3 Mbps | 30 |
-| `sh vpu_udp.sh 720p` | 1280×720 MJPG | 720×816 | 6 Mbps | 25 |
-
-ROI 边长跟随采集短边，两种模式取景一致，仅分辨率不同；`DMS_ROI=0` 输出整幅画面（判定始终使用整幅画面，ROI 只影响传输内容）。
-
-单项参数可用环境变量覆盖：`DMS_ROI` / `DMS_BPS` / `DMS_GOP` / `DMS_FPS` / `DMS_PRESET` / `DMS_ENC` / `DMS_DEST` / `DMS_W` / `DMS_H` / `DMS_FMT`。`sh vpu_udp.sh help` 查看用法。
-
-默认目标为 `127.0.0.1:5000`，跨机推流须显式指定：`DMS_DEST=<pc-ip>:5000 sh vpu_udp.sh 720p`；
-观看端对应 `python tools/udp_view.py --ctrl-host <board-ip>`。
-
-关键帧间隔 15 帧（25 fps 下约 0.6 秒）。间隔过大时丢包后需等待下一个 I 帧才恢复，表现为画面冻结。
-
-### 输出布局
-
-```
-● CALIB   EAR 0.18   MAR 0.18                    L0 OK
-PERCLOS ▁▁▁▁▁ 0%    closed 0.0s  yawn 0  blink 0/m
-WAIT CALIB       pitch -40  yaw -10  base 0.00  warm-up
-```
-
-首帧耗时：模型加载至写出第一帧约 0.8 秒；观看端需等待下一个关键帧，最多约 0.6 秒出画面。
-
-### 控制口
-
-TCP 5001，单行文本协议，不依赖图形界面：
-
-```
-echo calib  | nc <板端IP> 5001   ->  OK base=0.213 thr=0.085
-echo reset  | nc <板端IP> 5001   ->  OK reset
-echo status | nc <板端IP> 5001   ->  STATUS calib=1 base=0.213 recent=56
-```
-
-浏览器页面的 `C` / `R` 按钮经 `tools/ctrl_page.py` 转发同一协议。
-
-校准带质检：有效帧不足返回 `NO_FACE`；取样期内闭眼帧超过 20% 返回 `EYES_NOT_OPEN`；关键点波动过大返回 `UNSTABLE`。质检不通过不写入基线，需重新校准。
-
 ## 模型转换
 
-关键点模型需在装有 rknn-toolkit2 2.5.0 的 Linux 环境中转换（Windows 无该工具链）：
+关键点模型（rknn-toolkit2 2.5.0 环境）：
 
-```
-cd <仓库根目录>
+```bash
 python tools/convert_landmark.py
 ```
 
-脚本从 `tools/calib_list.txt` 的 399 张图中筛出人脸裁图做量化校准，转换后自动比较 ONNX 与 RKNN 的逐点误差，超过 1.5 像素会提示调整量化参数。
+脚本从 `tools/calib_list.txt` 的 399 张图中筛出人脸裁图做量化校准，并逐点比较 ONNX 与 RKNN 输出误差。
 
-分类模型转换（旧链路）：`python tools/convert_rknn.py`。
+WHENet 头姿模型：输入固定 224×224 RGB，混合量化（`quantized_hybrid_level=1`、`auto_hybrid_cos_thresh=0.98`）
+生成 `models/whenet_int8_hybrid.rknn`；普通 INT8 量化误差偏大未采用。验证结果：整体 MAE 0.868°，最大
+yaw/roll/pitch 误差 2.928°/3.952°/3.713°。模型说明与许可见 `models/README.md`。
 
-## 状态
-
-| 项 | 状态 |
-|---|---|
-| Python 原型 | 已验证（test3–test4） |
-| 板端 C++ | 已编译并在 RK3588 运行 |
-| 2d106det.rknn | 已生成 INT8（1.6 M）与 FP16（2.7 M），实际加载 FP16 |
-| 板端 / PC 一致性 | 判定口径已统一（test4 PERCLOS 29.9% vs 28.4%） |
-
-实测结果（板端 C++ 链路，`DMS_AUTO_CALIB=1` 自动校准；闭眼阈 0.40、闭眼最短 0.50 秒、窗口 60 秒）：
-
-| 视频 | 帧数 | 闭眼帧 | 最长连续闭眼 | PERCLOS | 结论 |
-|---|---|---|---|---|---|
-| rec_20261208_123420 | 1812 | 850 | 6.87 s | 47.0% | L3 立即停车 |
-| test3 | 1401 | 448 | 1.90 s | 15.8% | L0 正常 |
-| test4 | 1486 | 569 | 4.60 s | 29.9% | L2 注意休息 |
-
-test3 的 PERCLOS 达 15.8% 但未升级：PERCLOS 路径要求保持 5 秒，该段为间歇性闭眼，最长连续 1.90 秒，未达微睡眠阈值。
-
-板端单帧 9.0–12.0 ms（84–111 fps），检测单核 17.2–23.5 ms、双核分摊后 7.0–11.0 ms，关键点 4.5–4.9 ms。
-
-量化方式：INT8 与 FP16 在同一段视频上闭眼帧数相同（558 vs 558），EAR 平均差 0.006，关键点模型对量化不敏感。当前加载 FP16，INT8 保留备选。
+分类模型转换（旧 `dms_demo` 对照链路）：`python tools/convert_rknn.py`。
 
 ## 已知限制
 
-- 半睁状态无法判定。640×480 下眼睛约 40×15 像素，眼睑开度 50% 与完全闭合仅差 2–3 像素，EAR 无法区分。表现为注视屏幕时的半睁不报警，属分辨率限制。
-- 单目相机无法判断是否正对镜头。校准只记录当时头部姿态作为零点，校准姿势偏斜会使后续角度判据整体偏移。
-- 侧脸超过约 40° 时远侧眼睛关键点失真，由姿态门控判为无效帧（实测占比 2%~16%）。
-- 戴墨镜时 EAR 失效，戴口罩时 MAR 失效，当前未处理。
-- 光照突变不自适应，基线仅在人工校准时更新。
-- 姿态由 5 点 solvePnP 解算，近距离正面机位偶发病态解（实测出现 112°），已用「超过 60° 视为失败、不作门控」兜底。
-- 本机摄像头（USB 2.0 UVC，型号 `Web Camera`）的 1080p 无真实分辨率：同区域裁剪对比与 720p 细节一致，机内 JPEG 压缩率约 0.34 bit/像素。实际可用上限为 720p，因此推流不提供 1080p 模式。
-- FL3D 与 UTA-RLDD 为外部数据，与可见光自拍场景存在域差异。
+- 眼遮挡检测已暂时移除：当前不识别手、眼镜、纸条等遮挡；2d106det 在遮挡时仍强制输出点位，遮挡帧的 EAR/角度可能不可信，后续计划用轻量眼部三分类模型补齐
+- WHENet 仍在 2d106det 关键点成功后运行；关键点彻底失败时本帧显示 `CANNOT MEASURE`、角度 `--`
+- 半睁状态无法稳定判定：640×480 下眼睛约 40×15 像素，开度 50% 与完全闭合仅差 2–3 像素
+- 单目相机无法判断是否正对镜头，校准姿势偏斜会使角度零点整体偏移
+- 戴墨镜时 EAR 失效、戴口罩时 MAR 失效；遮挡检测暂未启用
+- 光照突变不自适应，基线仅在校准时更新
+- 本机 USB 2.0 UVC 摄像头 1080p 无真实细节，实际可用上限为 720p，因此推流不提供 1080p 模式
+- FL3D / UTA-RLDD 为外部数据，与可见光自拍场景存在域差异
 
 ## 文档
 
-- `docs/geometric_rules.md` — 几何判据公式、阈值来源与文献出处
-- `docs/PROGRESS.md` — 阶段性进度与决策记录
-- `docs/board.md` — 板端环境、编译、推流与故障排查
+- [`geometric_rules.md`](geometric_rules.md) — 判据公式、阈值来源、文献出处
+- [`architecture.md`](architecture.md) — 模块分层、线程与输出
+- [`PROGRESS.md`](PROGRESS.md) — 阶段性进度与决策记录
+- [`board.md`](board.md) — 板端环境、编译、推流与故障排查
