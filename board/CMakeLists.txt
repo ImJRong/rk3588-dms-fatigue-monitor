@@ -54,7 +54,7 @@ add_library(dms_core STATIC
     src/core/head_pose_whenet.cpp
     src/core/geo_judge.cpp
     src/core/perclos.cpp
-    src/core/classifier.cpp)
+    src/core/legacy_classifier.cpp)
 target_include_directories(dms_core PUBLIC ${DMS_PUBLIC_INCLUDE})
 target_link_libraries(dms_core PUBLIC ${OpenCV_LIBS} ${RKNN_LIB})
 

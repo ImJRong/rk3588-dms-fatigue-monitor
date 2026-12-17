@@ -10,7 +10,7 @@
 //   4. 其余        → ALERT
 // 先判嘴后判眼：打哈欠时眼睛通常也是闭的，顺序颠倒会把哈欠计为闭眼。
 //
-// 参数与推导见 docs/geometric_rules.md，此处仅列实现约定。
+// 参数与推导见 docs/rules.md，此处仅列实现约定。
 
 #ifndef DMS_GEO_JUDGE_HPP
 #define DMS_GEO_JUDGE_HPP

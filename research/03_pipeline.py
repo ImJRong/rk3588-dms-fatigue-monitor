@@ -1,9 +1,9 @@
-# 两级流水线：YuNet 找人脸 → MobileNetV3 判状态（B 方案第一版）
+# 两级流水线：YuNet 找人脸 → MobileNetV3 判状态（B 方案第一版，早期 CNN 对照）
 #
-# 跑法（在 D:\driver-dms 下）：
-#   D:\miniconda3\envs\yolo\python.exe src\03_pipeline.py 图片路径
-#   D:\miniconda3\envs\yolo\python.exe src\03_pipeline.py 视频路径
-#   D:\miniconda3\envs\yolo\python.exe src\03_pipeline.py 视频路径 结果.mp4
+# 跑法（在仓库根目录）：
+#   python research/03_pipeline.py 图片路径
+#   python research/03_pipeline.py 视频路径
+#   python research/03_pipeline.py 视频路径 结果.mp4
 #
 # 输出：输出图/视频里每张脸一个框，框上方写状态和置信度；
 #       检测不到脸的帧框上写 no face。

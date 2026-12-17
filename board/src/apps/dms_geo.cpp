@@ -1,7 +1,7 @@
-// dms_geo — 板端主程序（几何判据）
+// dms_geo — 板端主程序（几何判据 + WHENet 头姿/分心）
 //
-// 职责：采集或读入视频，完成人脸检测、关键点、疲劳判定、画面绘制与结果输出。
-// 链路：YuNet → 2d106det → EAR / MAR / 头姿 → 规则分级 L0~L3
+// 职责：采集或读入视频，完成人脸检测、关键点、WHENet 头姿、疲劳/分心判定、画面绘制与结果输出。
+// 链路：YuNet → 2d106det → WHENet（失败时 2D 几何回退）→ EAR / MAR / 头姿 → 规则分级与 DIST
 //
 // 用法：
 //   ./build/dms_geo <视频路径> [输出 mp4] [fps]
@@ -9,11 +9,12 @@
 //
 // 输入：models/face_detection_yunet_2023mar.rknn
 //       models/2d106det.rknn
+//       models/whenet_int8_hybrid.rknn
 //       configs/dms.conf（可选，缺失时使用内置默认值，与发布配置一致）
 // 输出：mp4（顶部状态栏 + 头部方向圆盘）、逐帧 CSV、等级上升时的截图 outputs/events/
 // 控制：TCP 5001，单行文本协议 calib / reset / status
 //
-// 判据推导见 docs/geometric_rules.md。
+// 判定规则见 docs/rules.md，使用说明见 docs/usage.md。
 
 #include <algorithm>
 #include <cerrno>
@@ -48,14 +49,14 @@
 
 #include "face_detector.hpp"
 #include "face_landmark.hpp"
-#include "head_pose_whenet.hpp"  // WHENet 224x224 头姿回归（实验）
+#include "head_pose_whenet.hpp"  // WHENet 224x224 头姿回归
 #include "geo_judge.hpp"
 
 namespace {
 
 const char* kModelFace = "models/face_detection_yunet_2023mar.rknn";
 const char* kModelLandmark = "models/2d106det.rknn";
-const char* kModelWhenet = "models/whenet_int8_hybrid.rknn";  // 实验头姿模型
+const char* kModelWhenet = "models/whenet_int8_hybrid.rknn";
 const char* kConfigPath = "configs/dms.conf";
 
 // 从 configs/dms.conf 读取判定阈值；文件不存在时保留默认值，不报错。

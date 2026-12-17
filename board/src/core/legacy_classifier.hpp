@@ -1,6 +1,7 @@
-// 三分类推理（MobileNetV3，NPU）
+// 旧 MobileNetV3 三分类推理（对照链路，legacy）
 //
-// 对应 PC 侧 src/03_pipeline.py 的 classify_face()。属旧链路，主链路已改用几何判据。
+// 对应 PC 侧 research/03_pipeline.py 的 classify_face()。主链路已改用几何判据，
+// 本模块只服务 dms_demo / dms_compare / dms_debug 旧对照流程。
 //
 // 预处理须与训练一致，否则精度由 98% 降至 96%（PC 实测）：
 //   训练：BGR → RGB → /255 → (x-mean)/std
@@ -38,13 +39,13 @@ enum class ResizeMode {
   Pad,      // 等比缩放后补黑边。训练时从未出现黑边，仅保留用于对照实验
 };
 
-class Classifier {
+class LegacyClassifier {
  public:
-  explicit Classifier(const std::string& model_path);
-  ~Classifier();
+  explicit LegacyClassifier(const std::string& model_path);
+  ~LegacyClassifier();
 
-  Classifier(const Classifier&) = delete;
-  Classifier& operator=(const Classifier&) = delete;
+  LegacyClassifier(const LegacyClassifier&) = delete;
+  LegacyClassifier& operator=(const LegacyClassifier&) = delete;
 
   // 输入人脸图（任意尺寸、BGR），内部顺序：变正方形（见 mode）→ 缩放 → BGR 转 RGB。
   // 归一化已内置在 .rknn 中，此处不做。

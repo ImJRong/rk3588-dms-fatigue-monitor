@@ -1,3 +1,5 @@
+// 实现 face_detector.hpp：YuNet RKNN 推理、letterbox 预处理与检测框后处理。
+
 #include "face_detector.hpp"
 
 #include <algorithm>

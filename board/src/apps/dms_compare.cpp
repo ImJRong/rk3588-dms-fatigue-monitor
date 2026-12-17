@@ -1,4 +1,4 @@
-// 单张图 · 三种裁脸方案逐步对比
+// 旧三分类对照（legacy）：单张图三种裁脸方案对比
 //
 //             1 输入   2 检测   3 裁剪   4 送进网络   5 结果
 //   OLD pad0.35  ┐
@@ -25,7 +25,7 @@
 
 #include <opencv2/opencv.hpp>
 
-#include "classifier.hpp"
+#include "legacy_classifier.hpp"
 #include "face_detector.hpp"
 
 namespace fs = std::filesystem;
@@ -83,7 +83,7 @@ struct Run {
 //   kp=false：按 pad 外扩裁脸，再补黑边成正方形（对应主链路的裁法）
 //   kp=true ：按关键点自适应裁脸，直接拉伸到 224（与训练时的裁剪规范对齐）
 // kp=true 时 pad 参数被忽略。裁剪失败或推理失败时返回值的 ok 为 false。
-Run run_one(const cv::Mat& frame, const dms::Face& main, dms::Classifier& clf, float pad,
+Run run_one(const cv::Mat& frame, const dms::Face& main, dms::LegacyClassifier& clf, float pad,
             bool kp) {
   Run r;
 
@@ -108,7 +108,7 @@ Run run_one(const cv::Mat& frame, const dms::Face& main, dms::Classifier& clf, f
   }
 
   dms::ClassResult cr;
-  // 推理交给 Classifier 内部统一预处理；pre224 只是用于出图展示
+  // 推理交给 LegacyClassifier 内部统一预处理；pre224 只是用于出图展示
   r.ok = clf.infer(r.crop, cr,
                    kp ? dms::ResizeMode::Stretch : dms::ResizeMode::Pad);
   if (!r.ok) return r;
@@ -158,7 +158,7 @@ int dms_compare_main(int argc, char** argv) {
 
   try {
     dms::FaceDetector det(kModelFace, kScoreTh, kNmsTh);
-    dms::Classifier clf(kModelCls);
+    dms::LegacyClassifier clf(kModelCls);
 
     std::vector<dms::Face> faces = det.detect(frame);
     dms::Face main;

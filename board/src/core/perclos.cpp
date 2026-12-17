@@ -1,3 +1,5 @@
+// 实现 perclos.hpp：旧分类器对照链路的 PERCLOS 时间窗与哈欠计数。
+
 #include "perclos.hpp"
 
 #include <algorithm>

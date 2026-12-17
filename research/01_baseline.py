@@ -1,11 +1,11 @@
-# 手工特征基线：C 方案。
+# 手工特征基线：C 方案（早期 CNN 对照，legacy）
 #
 # 做什么：只用标注里的 5 个关键点 + 图像灰度算几个比例，再用一套阈值规则
 #         判「清醒 / 微睡 / 打哈欠」。不训练任何模型，作为深度学习方案的对照下限。
 #
-# 跑法（在 D:\driver-dms 下）：
-#   D:\miniconda3\envs\yolo\python.exe src\01_baseline.py            → 在 test 上评
-#   D:\miniconda3\envs\yolo\python.exe src\01_baseline.py train      → 换成 train
+# 跑法（在仓库根目录）：
+#   python research/01_baseline.py            → 在 test 上评
+#   python research/01_baseline.py train      → 换成 train
 #
 # 输出：outputs\baseline_<split>.txt   混淆矩阵 + 每类召回率
 #       outputs\baseline_<split>.csv   逐帧预测，方便后面查错

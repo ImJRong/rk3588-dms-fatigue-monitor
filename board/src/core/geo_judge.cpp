@@ -1,3 +1,5 @@
+// 实现 geo_judge.hpp：EAR/MAR/头姿测量、校准质检、疲劳与分心状态机。
+
 #include "geo_judge.hpp"
 
 #include <algorithm>

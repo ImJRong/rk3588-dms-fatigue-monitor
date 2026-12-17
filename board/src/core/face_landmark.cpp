@@ -1,3 +1,5 @@
+// 实现 face_landmark.hpp：2d106det RKNN 推理与 106 点坐标反变换。
+
 #include "face_landmark.hpp"
 
 #include <algorithm>

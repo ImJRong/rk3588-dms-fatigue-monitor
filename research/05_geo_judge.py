@@ -17,7 +17,7 @@
     outputs/geo/<视频名>_frame.csv   逐帧数据
     outputs/geo/<视频名>_geo.mp4     带仪表板的视频（--no-video 时不生成）
 
-参数来源见 docs/geometric_rules.md
+参数来源见 docs/rules.md
 """
 
 import argparse

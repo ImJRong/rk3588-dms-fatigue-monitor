@@ -1,4 +1,6 @@
-#include "classifier.hpp"
+// 实现 legacy_classifier.hpp：旧 MobileNetV3 三分类 RKNN 推理（对照链路）。
+
+#include "legacy_classifier.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -24,7 +26,7 @@ void check(int ret, const char* what) {
 
 }  // namespace
 
-struct Classifier::Impl {
+struct LegacyClassifier::Impl {
   rknn_context ctx = 0;
   std::vector<unsigned char> model;  // rknn_init 之后这块内存不能释放
   int n_output = 1;
@@ -34,7 +36,7 @@ struct Classifier::Impl {
   bool input_nchw = false;
 };
 
-Classifier::Classifier(const std::string& model_path) : impl_(new Impl()) {
+LegacyClassifier::LegacyClassifier(const std::string& model_path) : impl_(new Impl()) {
   // ---- 读模型文件 ----
   std::ifstream ifs(model_path, std::ios::binary);
   if (!ifs) throw std::runtime_error("打不开模型: " + model_path);
@@ -73,18 +75,18 @@ Classifier::Classifier(const std::string& model_path) : impl_(new Impl()) {
               io_num.n_output);
 }
 
-Classifier::~Classifier() {
+LegacyClassifier::~LegacyClassifier() {
   if (impl_) {
     if (impl_->ctx) rknn_destroy(impl_->ctx);
     delete impl_;
   }
 }
 
-int Classifier::input_w() const { return impl_ ? impl_->input_w : 0; }
+int LegacyClassifier::input_w() const { return impl_ ? impl_->input_w : 0; }
 
-int Classifier::input_h() const { return impl_ ? impl_->input_h : 0; }
+int LegacyClassifier::input_h() const { return impl_ ? impl_->input_h : 0; }
 
-bool Classifier::set_core(int core_id) {
+bool LegacyClassifier::set_core(int core_id) {
   if (!impl_ || !impl_->ctx) return false;
   rknn_core_mask mask;
   switch (core_id) {
@@ -96,7 +98,7 @@ bool Classifier::set_core(int core_id) {
   return rknn_set_core_mask(impl_->ctx, mask) == 0;
 }
 
-bool Classifier::infer(const cv::Mat& face_bgr, ClassResult& out, ResizeMode mode) {
+bool LegacyClassifier::infer(const cv::Mat& face_bgr, ClassResult& out, ResizeMode mode) {
   if (!impl_ || !impl_->ctx || face_bgr.empty()) return false;
   const auto t0 = std::chrono::steady_clock::now();
 

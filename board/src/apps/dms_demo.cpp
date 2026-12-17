@@ -1,7 +1,7 @@
-// DMS 完整链路（板端）：人脸检测 → 状态分类 → PERCLOS 时间窗 → 画仪表板
+// 旧分类链路完整演示（legacy，对照用，不参与主链路）
 //
-// 这是 D:\dms-dataset\driver-dms\src\04_perclos_demo.py 的 C++ 板端版本，
-// 流程一一对应，输出也能直接对比。
+// 职责：人脸检测 → MobileNetV3 三分类 → 旧 PERCLOS 时间窗 → 画仪表板。
+// 对应早期 research/04_perclos_demo.py 的板端 C++ 版本，当前主链路是 dms_geo。
 //
 // 用法：
 //   ./build/dms_demo <视频> [输出mp4] [fps]
@@ -22,7 +22,7 @@
 
 #include <opencv2/opencv.hpp>
 
-#include "classifier.hpp"
+#include "legacy_classifier.hpp"
 #include "face_detector.hpp"
 #include "perclos.hpp"
 
@@ -162,7 +162,7 @@ struct FrameOut {
 };
 
 FrameOut process_frame(const cv::Mat& frame, dms::FaceDetector& detector,
-                       dms::Classifier& clf, dms::Perclos& tracker, dms::AlarmFilter& alarm) {
+                       dms::LegacyClassifier& clf, dms::Perclos& tracker, dms::AlarmFilter& alarm) {
   FrameOut out;
   const auto t0 = std::chrono::steady_clock::now();
 
@@ -213,7 +213,7 @@ int dms_demo_main(int argc, char** argv) {
 
   try {
     dms::FaceDetector detector(kModelFace);
-    dms::Classifier clf(kModelCls);
+    dms::LegacyClassifier clf(kModelCls);
     dms::AlarmFilter alarm(ALARM_NEED);
 
     // ================= 图片目录模式 =================

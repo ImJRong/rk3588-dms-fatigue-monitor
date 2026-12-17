@@ -1,8 +1,8 @@
-# 训练三分类：清醒 / 微睡 / 打哈欠（A 方案）
+# 训练三分类：清醒 / 微睡 / 打哈欠（A 方案，早期 CNN 对照）
 #
-# 跑法（在 D:\driver-dms 下）：
-#   D:\miniconda3\envs\yolo\python.exe src\02_train.py           → 正常训练
-#   D:\miniconda3\envs\yolo\python.exe src\02_train.py 500 1     → 只拿 500 张、训 1 轮，试通管道
+# 跑法（在仓库根目录）：
+#   python research/02_train.py           → 正常训练
+#   python research/02_train.py 500 1     → 只拿 500 张、训 1 轮，试通管道
 #
 # 输出：models\best.pt          验证集宏平均召回最高那一轮的权重
 #       models\last.pt          最后一轮

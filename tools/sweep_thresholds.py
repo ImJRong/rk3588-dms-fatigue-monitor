@@ -1,7 +1,7 @@
-# 阈值扫描：在 val 上找 01_baseline.py 里那三个阈值的最佳值。
+# 阈值扫描：在 val 上找 research/01_baseline.py 里那三个阈值的最佳值。
 #
-# 跑法（在 D:\driver-dms 下）：
-#   D:\miniconda3\envs\yolo\python.exe tools\sweep_thresholds.py
+# 跑法（在仓库根目录）：
+#   python tools/sweep_thresholds.py
 #
 # 只在 val 上扫，别在 test 上扫——test 是留到最后报成绩用的，
 # 拿它调参就等于提前把答案看了，成绩会虚高。

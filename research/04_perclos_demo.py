@@ -1,11 +1,11 @@
-# 在真实视频上跑一遍完整流程：人脸检测 → 状态分类 → PERCLOS 时间窗
+# 旧分类链路的完整演示：人脸检测 → 状态分类 → PERCLOS 时间窗（早期 CNN 对照）
 #
-# 这是整条链路的最终形态，也就是手册里写在最后的那一步。
+# 对应板端旧入口 dms_demo；当前主链路是 dms_geo（见 docs/usage.md）。
 #
-# 跑法（在 D:\driver-dms 下）：
-#   D:\miniconda3\envs\yolo\python.exe src\04_perclos_demo.py 视频路径
-#   D:\miniconda3\envs\yolo\python.exe src\04_perclos_demo.py 视频路径 结果.mp4
-#   D:\miniconda3\envs\yolo\python.exe src\04_perclos_demo.py 视频路径 结果.mp4 10    （第三个参数是 fps）
+# 跑法（在仓库根目录）：
+#   python research/04_perclos_demo.py 视频路径
+#   python research/04_perclos_demo.py 视频路径 结果.mp4
+#   python research/04_perclos_demo.py 视频路径 结果.mp4 10    （第三个参数是 fps）
 #
 # 输出：视频左上角画三个仪表——单帧状态 / PERCLOS 进度条 / 报警灯。
 #       另存一份 CSV，每帧的状态和 PERCLOS 值，方便画曲线写报告。

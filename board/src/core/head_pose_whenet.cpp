@@ -1,3 +1,5 @@
+// 实现 head_pose_whenet.hpp：WHENet RKNN 加载、裁脸与头姿角度换算。
+
 #include "head_pose_whenet.hpp"
 
 #include <algorithm>

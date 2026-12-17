@@ -1,4 +1,4 @@
-// DMS 全流程中间产物导出（纯调试用，不参与主链路）
+// 旧分类链路中间产物导出（legacy 调试工具，不参与主链路）
 //
 // 目的：把「检测 -> 裁脸 -> 补黑边 -> 缩放 -> 转色 -> 分类 -> 判定」每一步的
 //       图像都存下来，用眼睛看是哪一步把脸搞坏了。
@@ -7,7 +7,7 @@
 //   1_input.jpg     原始输入
 //   2_detect.jpg    检测框（所有人脸）+ 关键点 + 检测分数，选中的那张加粗
 //   3_crop.jpg      FaceDetector::crop() 裁出来的脸，分类器的输入
-//   4_square.jpg    补黑边成正方形（classifier.cpp 第 110~118 行那一段）
+//   4_square.jpg    补黑边成正方形（legacy_classifier.cpp 第 110~118 行那一段）
 //   5_input224.jpg  缩放到 224x224 再 BGR->RGB，网络真正吃进去的像素
 //                   （颜色看着怪是正常的：RGB 数据按 BGR 存盘，红蓝互换）
 //   6_x4.jpg        5 放大 4 倍，224 直接看太小
@@ -17,7 +17,7 @@
 // 用法：
 //   ./build/dms_debug <图片目录 或 单张图片>
 //
-// 注意：4/5 两步是照着 classifier.cpp 复制的一份，只为了能拿到中间图。
+// 注意：4/5 两步是照着 legacy_classifier.cpp 复制的一份，只为了能拿到中间图。
 //       以后改预处理，两边要一起改，否则这个工具导出的就是假图。
 
 #include <algorithm>
@@ -29,7 +29,7 @@
 
 #include <opencv2/opencv.hpp>
 
-#include "classifier.hpp"
+#include "legacy_classifier.hpp"
 #include "face_detector.hpp"
 
 namespace fs = std::filesystem;
@@ -96,7 +96,7 @@ int dms_debug_main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("用法: %s <图片目录 或 单张图片> [pad] [mode] [noimg]\n", argv[0]);
     std::printf("  pad   裁脸外扩倍数，默认 0.35（和 dms_demo 一致），0 表示贴紧人脸框\n");
-    std::printf("  mode  0 = 补黑边成正方形（默认，和 classifier.cpp 一致）\n");
+    std::printf("  mode  0 = 补黑边成正方形（默认，和 legacy_classifier.cpp 一致）\n");
     std::printf("        1 = 直接拉伸成正方形（对照用）\n");
     std::printf("  noimg 只跑统计不存中间图，用于全量评估\n");
     std::printf("  产出: output/stages/<图片名>_p<pad>_m<mode>/1_input.jpg ... 0_pipeline.jpg\n");
@@ -106,7 +106,7 @@ int dms_debug_main(int argc, char** argv) {
   const std::string input = argv[1];
   // 可选参数，用来做对照实验：
   //   argv[2] = pad 倍数（默认 0.35，和 dms_demo 一致）
-  //   argv[3] = 0 补黑边（默认，和 classifier.cpp 一致） / 1 直接拉伸成正方形
+  //   argv[3] = 0 补黑边（默认，和 legacy_classifier.cpp 一致） / 1 直接拉伸成正方形
   const float pad = argc > 2 ? static_cast<float>(std::atof(argv[2])) : kPad;
   const int mode = argc > 3 ? std::atoi(argv[3]) : 0;
   // argv[4] 传 "noimg" 就只跑统计不存图，用于全量评估
@@ -123,7 +123,7 @@ int dms_debug_main(int argc, char** argv) {
 
   try {
     dms::FaceDetector det(kModelFace, kScoreTh, kNmsTh);
-    dms::Classifier clf(kModelCls);
+    dms::LegacyClassifier clf(kModelCls);
     const int IN_W = clf.input_w();
     const int IN_H = clf.input_h();
 
@@ -247,7 +247,7 @@ int dms_debug_main(int argc, char** argv) {
                   crop.cols, crop.rows, main.box.width, main.box.height);
 
       // ---------- 步骤 3：补黑边成正方形 ----------
-      // mode=0 和 classifier.cpp 里 infer() 的预处理逐行一致
+      // mode=0 和 legacy_classifier.cpp 里 infer() 的预处理逐行一致
       // mode=1 直接拉伸（等价于训练时 cv2.resize(img, (224,224)) 那种做法）
       side = std::max(crop.cols, crop.rows);
       if (mode == 2) {
@@ -293,7 +293,7 @@ int dms_debug_main(int argc, char** argv) {
       // ---------- 步骤 6：分类 ----------
       std::string pred = "none";
       float a = 0, m = 0, y = 0;
-      // 推理走 Classifier 内部统一的预处理；mode 0 用 Pad（补黑边），其余用 Stretch
+      // 推理走 LegacyClassifier 内部统一的预处理；mode 0 用 Pad（补黑边），其余用 Stretch
       const bool ok = clf.infer(
           crop, res, mode == 0 ? dms::ResizeMode::Pad : dms::ResizeMode::Stretch);
       if (ok) {
