@@ -1,6 +1,6 @@
 # 使用说明
 
-本文说明板端环境、编译运行、校准、画面状态、推流、输出与故障排查。项目概览见根目录 [`README.md`](../README.md)，判定公式与限制见 [`rules.md`](rules.md)，模型清单与转换见 [`models/README.md`](../models/README.md)。
+这里写板端环境、编译运行、校准、画面状态、推流、输出和排障。项目概览见根目录 [`README.md`](../README.md)，判定公式与限制见 [`rules.md`](rules.md)，模型清单与转换见 [`models/README.md`](../models/README.md)。
 
 主链路：视频帧 → YuNet 人脸检测（双 NPU 核）→ 2d106det 106 关键点 → WHENet 头姿（NPU 核 2，默认每 2 帧）→ EAR / MAR + `GeoJudge` → L0–L3 疲劳 + `DIST` 分心 + 状态栏/圆盘。
 
@@ -29,7 +29,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
 ```
 
-默认 Release；Debug 不做优化，推理耗时增加数倍。构建只产出一个 `dms`，并在 `build/` 下生成 `dms_geo`（主程序）、`dms_demo`（旧对照）、`dms_probe`、`dms_debug`、`dms_compare` 软链。
+默认用 Release；Debug 不做优化，推理耗时会增加数倍。构建只产出一个 `dms`，并在 `build/` 下生成 `dms_geo`（主程序）、`dms_demo`（旧对照）、`dms_probe`、`dms_debug`、`dms_compare` 软链。
 
 ```bash
 # 离线处理：输出整帧 W×H，顶部叠加状态栏
@@ -63,7 +63,7 @@ DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /t
 | `DMS_BUFS` | 2 | V4L2 采集缓冲帧数 |
 | `DMS_CTRL_BIND` | `127.0.0.1` | 控制口绑定地址；仅本机访问，设 `0.0.0.0` 才允许局域网连接 |
 
-阈值配置文件路径固定为运行目录下的 `configs/dms.conf`，没有环境变量覆盖入口。配置写错（非数字、参数互相矛盾等）会在启动时打印具体项并退出；未知配置项会打印警告后忽略。
+阈值配置文件固定放在运行目录下的 `configs/dms.conf`，不能通过环境变量覆盖。配置写错（非数字、参数互相矛盾等）会在启动时打印具体项并退出；未知配置项会打印警告后忽略。
 
 ## 校准
 
@@ -98,9 +98,9 @@ CSV 表头：
 frame,time_sec,state,ear,mar,pitch,yaw,closed_sec,perclos,yawns,blink_per_min,level,conclusion,dist_ratio,dist_sec,dist_dir,dist_alert,invalid_reason
 ```
 
-`invalid_reason`：0=有效，1=几何/关键点缺失或姿态解算失败，2=置信度不足，3=保留（当前为 0），4=眼部几何异常（含 EAR 超限），5=姿态不可信。退出时终端会汇总有效/无效/待校准占比、无效原因、EAR 分位（p10/p50/p90）、实际处理帧率等运行统计。
+`invalid_reason`：0=有效，1=几何/关键点缺失或姿态解算失败，2=置信度不足，3=保留（现在没用），4=眼部几何异常（含 EAR 超限），5=姿态不可信。退出时终端会汇总有效/无效/待校准占比、无效原因、EAR 分位（p10/p50/p90）、实际处理帧率等运行统计。
 
-摄像头模式画面做水平镜像，`dist_dir` 的左右标签已交换以与镜像画面一致；文件模式保持原画面口径（`yaw>0` 标为 `LEFT`）。`dist_dir`：0=前方，1=左，2=右，3=下（低头），4=上（抬头）。
+摄像头模式画面做水平镜像，`dist_dir` 的左右标签也跟着交换，和镜像画面保持一致；文件模式保持原画面口径（`yaw>0` 标为 `LEFT`）。`dist_dir`：0=前方，1=左，2=右，3=下（低头），4=上（抬头）。
 
 控制口为 TCP 5001 单行文本协议，一次连接一条命令；默认只监听 `127.0.0.1`：
 
@@ -114,7 +114,7 @@ echo status | nc 127.0.0.1 5001   # 返回校准/基线/角度/分心状态
 
 ## 离线评测
 
-先由当前主程序生成逐帧 CSV，再用评测脚本汇总；没有标注时输出运行统计，提供 `--labels` 时额外计算闭眼/哈欠/分心事件的精确率、召回率与 F1：
+先用主程序生成逐帧 CSV，再用评测脚本汇总；没有标注时输出运行统计，提供 `--labels` 时额外算闭眼/哈欠/分心事件的精确率、召回率与 F1：
 
 ```bash
 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 - > /dev/null
@@ -151,7 +151,7 @@ python tools/udp_view.py --ctrl-host <board-ip>
 
 ## 性能实测
 
-当前版本（含 WHENet，`DMS_POSE_EVERY=2`）板端实测：
+含 WHENet（`DMS_POSE_EVERY=2`）的板端实测：
 
 | 项 | 数值 | 口径 |
 |---|---|---|
@@ -163,7 +163,7 @@ python tools/udp_view.py --ctrl-host <board-ip>
 
 检测与后处理分线程并行，各段耗时不能直接相加；实际输出帧率受视频源/相机限制，数值随 CPU 调频策略浮动。
 
-摄像头裸采上限（与判定程序无关）：
+摄像头单独裸采的上限（和判定程序无关）：
 
 | 格式 | 分辨率 | 实测 |
 |---|---|---|
@@ -179,7 +179,7 @@ python tools/udp_view.py --ctrl-host <board-ip>
 - **画面花屏**：多为接收侧缓冲不足或网络丢包。窗口模式已设 `fifo_size=2048`；仍出现时改用 `python tools/udp_view.py --rtsp`（TCP）。
 - **延迟数秒**：检查是否残留多个推流实例（`ps -eo pid,args | grep -E 'dms_geo|ffmpeg'`）。
 - **校准失败**：`NO_FACE` 有效帧不足；`EYES_NOT_OPEN` 取样期闭眼/过暗；`UNSTABLE` 眼睛或头部关键点抖动过大；`NOT_FORWARD` 基准姿势偏航/俯仰超限。均需重新校准。
-- **状态栏显示 `INVALID`**：`invalid_reason=4` 表示眼部关键点几何异常（眼宽过小/左右失衡/EAR 超上限）；眼遮挡检测已暂时移除，不再显示 `NO EYES`。
+- **状态栏显示 `INVALID`**：`invalid_reason=4` 表示眼部关键点几何异常（眼宽过小/左右失衡/EAR 超上限）；眼遮挡先不处理，界面也不再显示 `NO EYES`。
 - **角度显示 `--`**：未校准、无有效头姿，或 2d106det 关键点彻底失败（此时显示 `CANNOT MEASURE`）；WHENet 依赖关键点成功后运行。
 - **闭眼时仍显示 `yaw/pitch`**：正常行为；WHENet 头姿与眼睛有效性解耦，分心计时仍按规则冻结。
 

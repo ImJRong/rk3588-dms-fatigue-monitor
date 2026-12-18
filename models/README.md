@@ -1,7 +1,6 @@
 # 模型文件
 
-仓库包含程序实际加载的权重，克隆后可直接运行，无需自行转换。变体权重（普通 INT8 / FP16 实验版）与训练
-产物（`*.pt`、`result.json`）不入库。
+仓库里放的是程序实际加载的权重，克隆后可以直接跑，不用自己转模型。变体权重（普通 INT8 / FP16 实验版）和训练产物（`*.pt`、`result.json`）没有入库。
 
 ## 文件
 
@@ -16,15 +15,15 @@
 | `mobilenet_v3_small_224.onnx` | 5.8 MB | 三分类模型原始模型，`dms_demo` / `dms_compare` 旧对照链路使用 |
 | `mobilenet_v3_small_224.rknn` | 2.3 MB | 三分类模型，`dms_demo` / `dms_compare` 对照链路使用 |
 
-主程序 `dms_geo` 加载 YuNet、2d106det、WHENet 三个 RKNN；MobilenetV3 分类模型只保留给旧对照链路。
+主程序 `dms_geo` 加载 YuNet、2d106det、WHENet 三个 RKNN；MobilenetV3 分类模型只留给旧对照链路用。
 
 ## 重新生成
 
 YuNet：从 [opencv_zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) 取得
 `face_detection_yunet_2023mar.onnx`，用 rknn-toolkit2 2.5.0 转 RKNN（int8，量化校准图清单
-可用 `tools/convert_rknn.py` 生成到 `outputs/calib_list.txt`，或用 `DMS_CALIB_LIST` 指定）。转换后需自行实现后处理，原因见 `board/src/core/face_detector.hpp` 文件头。
+可用 `tools/convert_rknn.py` 生成到 `outputs/calib_list.txt`，或用 `DMS_CALIB_LIST` 指定）。转换后要自己写后处理，原因见 `board/src/core/face_detector.hpp` 文件头。
 
-关键点模型：在装有 rknn-toolkit2 2.5.0 的 Linux 环境中执行
+转关键点模型时，在装了 rknn-toolkit2 2.5.0 的 Linux 环境里执行
 
 ```bash
 python tools/convert_landmark.py
@@ -34,17 +33,17 @@ python tools/convert_landmark.py
 `data/fl3d`，也可用 `DMS_FL3D_ROOT` 指定），筛出人脸裁图做量化校准，并逐点比较 ONNX 与 RKNN
 的输出误差；也可用 `--calib-list` 指定自己的清单。
 
-WHENet 头姿模型：使用 WHENet 原权重导出输入固定为 224×224 RGB 的 ONNX，再在 rknn-toolkit2 2.5.0 中
+转 WHENet 头姿模型时，用 WHENet 原权重导出输入固定为 224×224 RGB 的 ONNX，再在 rknn-toolkit2 2.5.0 里
 做混合量化（`quantized_hybrid_level=1`、`auto_hybrid_cos_thresh=0.98`）生成
-`whenet_int8_hybrid.rknn`。普通 INT8 量化在离线验证中误差偏大，未采用；仓库直接收录验证过的
-混合量化权重。模型输出顺序为 `[yaw, roll, pitch]`，程序内转换为项目符号约定（见
+`whenet_int8_hybrid.rknn`。普通 INT8 量化在离线验证中误差偏大，没用；仓库里直接放验证过的
+混合量化权重。模型输出顺序为 `[yaw, roll, pitch]`，程序里转成项目符号约定（见
 `board/src/core/head_pose_whenet.cpp`）。
 
 ## 许可
 
 `2d106det` 权重源自 [InsightFace](https://github.com/deepinsight/insightface)，其模型许可为
-**仅限非商业研究用途**。本仓库收录该权重只为复现论文与实验，不构成对原始许可的扩展；
-商业使用需自行向权利方取得授权。
+**仅限非商业研究用途**。仓库里放这个权重只为了复现论文和实验，不改变原始许可；
+商业使用要另外向权利方拿授权。
 
 YuNet 来自 OpenCV Zoo（Apache-2.0）；分类模型来自 PyTorch 预训练权重；WHENet 来自
 Zhou & Gregson, *WHENet: Real-time Fine-Grained Estimation for Wide Range Head Pose* (BMVC 2020)

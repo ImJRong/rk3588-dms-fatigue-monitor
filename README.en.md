@@ -95,7 +95,7 @@ Offline evaluation: run a video to produce `outputs/<name>_geo.csv`, then run
 
 - **Fatigue L0–L3**: graded by continuous eye-closure duration or 60 s PERCLOS; blinks and yawns are counted only.
 - **Distraction DIST**: yaw ≥ 45° or pitch ≥ 30° in the same direction for 3 s triggers an alert; closed eyes, yawning or invalid frames pause the timer, and progress is kept if valid frames return within 0.40 s.
-- Eye-occlusion detection is temporarily disabled, so EAR and angles may be unreliable when eyes are covered; WHENet runs only after landmarks succeed.
+- Eye-occlusion detection is not handled yet, so EAR and angles may be unreliable when eyes are covered; WHENet runs only after landmarks succeed.
 
 Full formulas, thresholds, calibration checks and known limitations are in [Rules](docs/rules.md).
 

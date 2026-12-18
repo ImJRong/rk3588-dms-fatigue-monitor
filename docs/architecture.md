@@ -1,6 +1,6 @@
 # 系统架构
 
-本文说明代码分层、数据流、线程模型与模块边界。判定公式见 [`rules.md`](rules.md)，部署与运行见 [`usage.md`](usage.md)。
+代码分层、数据流、线程模型和模块边界如下。判定公式见 [`rules.md`](rules.md)，部署与运行见 [`usage.md`](usage.md)。
 
 ## 分层
 
