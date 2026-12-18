@@ -21,8 +21,8 @@
 ## 重新生成
 
 YuNet：从 [opencv_zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) 取得
-`face_detection_yunet_2023mar.onnx`，用 rknn-toolkit2 2.5.0 转 RKNN（int8，量化校准图用
-`tools/calib_list.txt`）。转换后需自行实现后处理，原因见 `board/src/core/face_detector.hpp` 文件头。
+`face_detection_yunet_2023mar.onnx`，用 rknn-toolkit2 2.5.0 转 RKNN（int8，量化校准图清单
+可用 `tools/convert_rknn.py` 生成到 `outputs/calib_list.txt`，或用 `DMS_CALIB_LIST` 指定）。转换后需自行实现后处理，原因见 `board/src/core/face_detector.hpp` 文件头。
 
 关键点模型：在装有 rknn-toolkit2 2.5.0 的 Linux 环境中执行
 
@@ -30,7 +30,9 @@ YuNet：从 [opencv_zoo](https://github.com/opencv/opencv_zoo/tree/main/models/f
 python tools/convert_landmark.py
 ```
 
-脚本从 `tools/calib_list.txt` 筛出人脸裁图做量化校准，并逐点比较 ONNX 与 RKNN 的输出误差。
+脚本默认读取 `outputs/calib_list.txt`（可由 `tools/convert_rknn.py` 生成，FL3D 数据目录默认
+`data/fl3d`，也可用 `DMS_FL3D_ROOT` 指定），筛出人脸裁图做量化校准，并逐点比较 ONNX 与 RKNN
+的输出误差；也可用 `--calib-list` 指定自己的清单。
 
 WHENet 头姿模型：使用 WHENet 原权重导出输入固定为 224×224 RGB 的 ONNX，再在 rknn-toolkit2 2.5.0 中
 做混合量化（`quantized_hybrid_level=1`、`auto_hybrid_cos_thresh=0.98`）生成

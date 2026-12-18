@@ -9,19 +9,20 @@ apps/           进程入口：参数解析、采集/解码、绘制、输出
                  编译产物只有一个 dms，按 argv[0] 或子命令分派到五个入口：
                  dms_geo  dms_demo  dms_probe  dms_debug  dms_compare
                    │
-core/           纯算法，无 I/O、无界面、可单测
+core/           纯逻辑，不直接读写文件、不建 socket、无界面，可单测
                  face_detector       人脸检测（YuNet）与裁脸
                  face_landmark       106 关键点（2d106det）
                  head_pose_whenet    WHENet 头姿回归（224×224 RGB，输出 yaw/pitch/roll）
                  geo_judge           判定状态机（EAR/MAR/头姿/分心 → 等级与 DIST）
+                 judge_config        配置文本解析与参数关系校验（供 dms_geo 调用）
                  legacy_classifier   旧 MobileNetV3 三分类（旧对照链路用）
                  perclos             旧分类器链路的 PERCLOS 时间窗（主链路在 geo_judge 内）
                    │
 third_party/    RKNN 头文件（运行库由系统提供）
 ```
 
-依赖方向单向：`apps → core`，core 之间仅 `geo_judge → face_detector/face_landmark` 的类型依赖。
-`core` 不读写文件、不建 socket，可在 PC 上用录像做离线回归。每个模块文件头都写明职责与输入输出约定。
+依赖方向单向：`apps → core`，core 之间仅 `geo_judge → face_detector/face_landmark`、`judge_config → geo_judge` 的类型依赖。
+不做文件、网络和界面操作，可在 PC 上做离线回归与单元测试。每个模块文件头都写明职责与输入输出约定。
 
 ## 数据流
 
@@ -39,7 +40,7 @@ third_party/    RKNN 头文件（运行库由系统提供）
                                                                        │
                     ┌──────────────────────────────────────────────────┤
                     ▼                          ▼                       ▼
-              stdout 原始/ROI 帧        mp4 / CSV / 事件截图       TCP 5001 控制口
+              stdout 原始/ROI 帧        mp4 / CSV / 事件截图       TCP 5001（默认本机）
                     │
                     ▼
         ffmpeg → H.264 → UDP/MPEG-TS 或浏览器
@@ -75,13 +76,13 @@ third_party/    RKNN 头文件（运行库由系统提供）
 | 检测 B | YuNet 推理 + 后处理 | NPU 核 1 |
 | 主线程 | 2d106det、WHENet（抽帧）、判定、绘制、编码输出 | NPU 核 2 |
 
-控制口为 TCP 5001 单行文本协议（`calib` / `reset` / `status`），与图形界面解耦。摄像头同一时刻只允许一个进程打开，推流脚本包含单实例保护。
+控制口为 TCP 5001 单行文本协议（`calib` / `reset` / `status`），与图形界面解耦；默认只监听 `127.0.0.1`，局域网访问需设置 `DMS_CTRL_BIND=0.0.0.0`。摄像头同一时刻只允许一个进程打开，推流脚本包含单实例保护。
 
 ## 输出与配置
 
 - **ROI 输出**：设置 `DMS_PIPE=1` 且 `DMS_ROI>=128` 时写出 `side × (side+112)` 合成图（顶部状态栏 + 人脸 ROI）；否则离线输出整帧 `W×H`，状态栏贴顶不裁剪
-- **判定阈值**全部外置到 `configs/dms.conf`，代码默认值与发布配置一致，缺文件时行为不变
-- **输出文件与 CSV 字段**见 [`usage.md`](usage.md#输出文件与控制口)
+- **判定阈值**全部外置到 `configs/dms.conf`，代码默认值与发布配置一致，缺文件时行为不变；启动时校验数值与参数关系，写错直接报错退出，未知项警告并忽略
+- **输出文件与 CSV 字段**见 [`usage.md`](usage.md#输出统计与控制口)；离线量化评测脚本为 `tools/eval_geo.py`
 - **模型加载**：主程序 `dms_geo` 默认加载 `models/face_detection_yunet_2023mar.rknn`、`models/2d106det.rknn`、`models/whenet_int8_hybrid.rknn`；旧对照链路另需 `mobilenet_v3_small_224.rknn`
 
 ## 入口与构建

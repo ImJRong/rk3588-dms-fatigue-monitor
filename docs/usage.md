@@ -61,14 +61,15 @@ DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /t
 | `DMS_POSE_EVERY` | 2 | WHENet 每 N 帧推理一次，中间帧复用上次姿态 |
 | `DMS_W` / `DMS_H` / `DMS_FMT` | 640 / 480 / YUYV | 摄像头分辨率与像素格式；720p 用 `1280/720/MJPG` |
 | `DMS_BUFS` | 2 | V4L2 采集缓冲帧数 |
+| `DMS_CTRL_BIND` | `127.0.0.1` | 控制口绑定地址；仅本机访问，设 `0.0.0.0` 才允许局域网连接 |
 
-阈值配置文件路径固定为运行目录下的 `configs/dms.conf`，没有环境变量覆盖入口。
+阈值配置文件路径固定为运行目录下的 `configs/dms.conf`，没有环境变量覆盖入口。配置写错（非数字、参数互相矛盾等）会在启动时打印具体项并退出；未知配置项会打印警告后忽略。
 
 ## 校准
 
 实时模式未校准时顶部显示 `WAIT CALIB`，帧状态为 `CALIB`。校准需要人工确认：
 
-- 按 `C` 或向 TCP 5001 发送 `calib`：取最近约 2 秒的有效帧做质检，通过后写入睁眼基线（`p90(EAR)`）和头姿零点
+- 按 `C` 或向本机 TCP `127.0.0.1:5001` 发送 `calib`：取最近约 2 秒的有效帧做质检，通过后写入睁眼基线（`p90(EAR)`）和头姿零点
 - 按 `R` 或发送 `reset`：清空校准、基线、零点、PERCLOS 历史、次数统计和分心状态
 
 校准要求正对镜头、睁眼、头部稳定约 2 秒，且有效帧 ≥15。失败返回 `NO_FACE` / `EYES_NOT_OPEN` / `UNSTABLE` / `NOT_FORWARD`，不覆盖既有基线；完整质检阈值见 [`rules.md`](rules.md#校准质检)。
@@ -81,7 +82,7 @@ DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /t
 
 状态文字有 0.25 秒防抖；闭眼或打哈欠时，只要 WHENet 给出头姿，角度和圆盘继续显示。`TIMER PAUSED` 仅在有累计分心进度且当前暂停时出现；关键点彻底失败时显示 `CANNOT MEASURE`、角度为 `--`。
 
-## 输出文件与控制口
+## 输出、统计与控制口
 
 | 输出 | 路径 | 说明 |
 |---|---|---|
@@ -94,20 +95,34 @@ DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /t
 CSV 表头：
 
 ```
-frame,time_sec,state,ear,mar,pitch,yaw,closed_sec,perclos,yawns,blink_per_min,level,conclusion,dist_ratio,dist_sec,dist_dir,dist_alert
+frame,time_sec,state,ear,mar,pitch,yaw,closed_sec,perclos,yawns,blink_per_min,level,conclusion,dist_ratio,dist_sec,dist_dir,dist_alert,invalid_reason
 ```
+
+`invalid_reason`：0=有效，1=几何/关键点缺失或姿态解算失败，2=置信度不足，3=保留（当前为 0），4=眼部几何异常（含 EAR 超限），5=姿态不可信。退出时终端会汇总有效/无效/待校准占比、无效原因、EAR 分位（p10/p50/p90）、实际处理帧率等运行统计。
 
 摄像头模式画面做水平镜像，`dist_dir` 的左右标签已交换以与镜像画面一致；文件模式保持原画面口径（`yaw>0` 标为 `LEFT`）。`dist_dir`：0=前方，1=左，2=右，3=下（低头），4=上（抬头）。
 
-控制口为 TCP 5001 单行文本协议，一次连接一条命令：
+控制口为 TCP 5001 单行文本协议，一次连接一条命令；默认只监听 `127.0.0.1`：
 
 ```bash
-echo calib  | nc <板端IP> 5001   # 质检并校准，返回 OK base=... thr=... 或错误码
-echo reset  | nc <板端IP> 5001   # 清空校准与累计状态
-echo status | nc <板端IP> 5001   # 返回校准/基线/角度/分心状态
+echo calib  | nc 127.0.0.1 5001   # 质检并校准，返回 OK base=... thr=... 或错误码
+echo reset  | nc 127.0.0.1 5001   # 清空校准与累计状态
+echo status | nc 127.0.0.1 5001   # 返回校准/基线/角度/分心状态
 ```
 
-浏览器页面上的 `C` / `R` 按钮经 `tools/ctrl_page.py` 转发同一协议。
+局域网设备需要访问控制口时，启动时显式放开：`DMS_CTRL_BIND=0.0.0.0 ./build/dms_geo 0`。浏览器页面上的 `C` / `R` 按钮经 `tools/ctrl_page.py` 转发同一协议。
+
+## 离线评测
+
+先由当前主程序生成逐帧 CSV，再用评测脚本汇总；没有标注时输出运行统计，提供 `--labels` 时额外计算闭眼/哈欠/分心事件的精确率、召回率与 F1：
+
+```bash
+DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 - > /dev/null
+python3 tools/eval_geo.py outputs/test3_geo.csv
+python3 tools/eval_geo.py outputs/test1_geo.csv outputs/test2_geo.csv --out outputs/eval_report.md
+```
+
+`labels.csv` 每行一个真值区间：`csv,event,start_sec,end_sec`，`event` 为 `closed` / `yawn` / `distracted`；完整格式和匹配口径见 `tools/eval_geo.py` 开头。
 
 ## 推流
 
@@ -128,7 +143,7 @@ ROI 边长跟随采集短边，两种模式取景一致，仅分辨率不同；`
 默认目标为 `127.0.0.1:5000`，跨机推流须显式指定：
 
 ```bash
-DMS_DEST=<pc-ip>:5000 sh tools/vpu_udp.sh 720p
+DMS_DEST=<pc-ip>:5000 DMS_CTRL_BIND=0.0.0.0 sh tools/vpu_udp.sh 720p
 python tools/udp_view.py --ctrl-host <board-ip>
 ```
 
@@ -160,7 +175,7 @@ python tools/udp_view.py --ctrl-host <board-ip>
 
 ## 常见问题
 
-- **启动即退出、日志停在 `[ctrl] listen 5001`**：上一个 `dms_geo` 仍占用 `/dev/video0`。先 `pkill -f build/dms_geo`。
+- **启动即退出、日志停在 `[ctrl] listen 127.0.0.1:5001`**：上一个 `dms_geo` 仍占用 `/dev/video0`。先 `pkill -f build/dms_geo`。
 - **画面花屏**：多为接收侧缓冲不足或网络丢包。窗口模式已设 `fifo_size=2048`；仍出现时改用 `python tools/udp_view.py --rtsp`（TCP）。
 - **延迟数秒**：检查是否残留多个推流实例（`ps -eo pid,args | grep -E 'dms_geo|ffmpeg'`）。
 - **校准失败**：`NO_FACE` 有效帧不足；`EYES_NOT_OPEN` 取样期闭眼/过暗；`UNSTABLE` 眼睛或头部关键点抖动过大；`NOT_FORWARD` 基准姿势偏航/俯仰超限。均需重新校准。

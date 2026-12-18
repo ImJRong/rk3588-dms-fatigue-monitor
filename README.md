@@ -39,22 +39,27 @@ PERCLOS 按时间窗统计闭眼时长；换人只需重新校准基线，不必
 ## 架构
 
 ```mermaid
-%%{init: {'themeVariables': {'fontFamily': 'Times New Roman, SimSun, serif'}}}%%
+%%{init: {'theme': 'neutral', 'themeVariables': {'fontFamily': 'Arial, Microsoft YaHei, sans-serif', 'fontSize': '15px'}, 'flowchart': {'nodeSpacing': 35, 'rankSpacing': 40}}}%%
 flowchart TB
-    A[摄像头 / 视频] --> B[YuNet × 2<br/>NPU 核 0 / 核 1]
-    B --> C[2d106det<br/>NPU 核 2]
-    C --> P[WHENet 头姿回归<br/>NPU 核 2 · 默认每 2 帧]
-    C --> D[EAR / MAR]
-    P --> E[GeoJudge 判定状态机<br/>PERCLOS · L0–L3 · 分心 DIST]
+    A([摄像头 / 视频])
+    subgraph S1[感知层]
+        B[人脸检测<br/>定位驾驶员面部] --> C[关键点定位<br/>眼睛、嘴、鼻尖]
+        C --> P[头姿估计<br/>转头 / 低头抬头]
+        C --> D[眼嘴度量<br/>EAR 眼开合<br/>MAR 张嘴]
+    end
+    subgraph S2[判定层]
+        E[规则判定<br/>疲劳 L0–L3<br/>分心 DIST]
+    end
+    subgraph S3[输出层]
+        F([显示 / 保存 / 推流])
+    end
+    A --> B
+    P --> E
     D --> E
-    E --> F[顶部状态栏 + 头部方向圆盘]
-    F --> G[mp4 / CSV / 事件截图]
-    F --> H[x264 → UDP / 浏览器]
-    I[TCP 5001<br/>calib / reset / status] -.-> E
+    E --> F
 ```
 
-检测与「关键点 + WHENet + 判定 + 绘制」分线程并行；双 NPU 核提升的是检测吞吐，单帧延迟不变。
-线程、队列与模块边界见[系统架构](docs/architecture.md)。
+首次使用需先校准：实时模式按 `C` 或通过控制口发送 `calib`；未校准前状态显示 `WAIT CALIB`，不输出疲劳/分心结论。检测与判定分线程并行，模块与线程细节见[系统架构](docs/architecture.md)。
 
 ## 快速开始
 
@@ -72,6 +77,9 @@ cmake --build build -j8
 ```
 
 实时模式按 `C` 校准、按 `R` 重置；离线批量测试可加 `DMS_AUTO_CALIB=1`。
+
+离线评测：先跑视频得到 `outputs/<视频名>_geo.csv`，再执行 `python3 tools/eval_geo.py outputs/<视频名>_geo.csv`；
+可加 `--labels labels.csv` 计算事件精确率/召回率/F1，格式见脚本开头。
 
 ## 判定规则
 

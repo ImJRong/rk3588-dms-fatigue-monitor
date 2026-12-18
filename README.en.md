@@ -45,23 +45,29 @@ comparison data is in the [development notes](docs/dev_notes.md); rule derivatio
 ## Architecture
 
 ```mermaid
-%%{init: {'themeVariables': {'fontFamily': 'Times New Roman, SimSun, serif'}}}%%
+%%{init: {'theme': 'neutral', 'themeVariables': {'fontFamily': 'Arial, Microsoft YaHei, sans-serif', 'fontSize': '15px'}, 'flowchart': {'nodeSpacing': 35, 'rankSpacing': 40}}}%%
 flowchart TB
-    A[Camera / video] --> B[YuNet × 2<br/>NPU core 0 / core 1]
-    B --> C[2d106det<br/>NPU core 2]
-    C --> P[WHENet head pose<br/>NPU core 2 · every 2 frames by default]
-    C --> D[EAR / MAR]
-    P --> E[GeoJudge state machine<br/>PERCLOS · L0–L3 · DIST]
+    A([Camera / video])
+    subgraph S1[Perception]
+        B[Face detection<br/>locate the driver] --> C[Landmarks<br/>eyes, mouth, nose]
+        C --> P[Head pose<br/>turning / nodding]
+        C --> D[Eye / mouth metrics<br/>EAR eye opening<br/>MAR mouth opening]
+    end
+    subgraph S2[Judgement]
+        E[Rule decision<br/>fatigue L0–L3<br/>distraction DIST]
+    end
+    subgraph S3[Output]
+        F([Display / save / stream])
+    end
+    A --> B
+    P --> E
     D --> E
-    E --> F[Top status bar + head-direction dial]
-    F --> G[mp4 / CSV / event snapshots]
-    F --> H[x264 → UDP / browser]
-    I[TCP 5001<br/>calib / reset / status] -.-> E
+    E --> F
 ```
 
-Detection and the landmark + WHENet + judgement + rendering stage run on separate threads. The
-dual-NPU setup raises detection throughput, not per-frame latency. See
-[Architecture](docs/architecture.md) for module boundaries, queues and threads.
+Calibrate before first use: press `C` in live mode or send `calib` over the control port; until then
+the state shows `WAIT CALIB` and no fatigue/distraction conclusion is emitted. Detection and judgement
+run on separate threads; see [Architecture](docs/architecture.md) for modules, queues and threads.
 
 ## Quick start
 
@@ -80,6 +86,10 @@ cmake --build build -j8
 ```
 
 Press `C` to calibrate and `R` to reset in live mode; set `DMS_AUTO_CALIB=1` for offline batch tests.
+
+Offline evaluation: run a video to produce `outputs/<name>_geo.csv`, then run
+`python3 tools/eval_geo.py outputs/<name>_geo.csv`; add `--labels labels.csv` for event precision/recall/F1
+(the format is documented at the top of the script).
 
 ## Judgement rules
 
