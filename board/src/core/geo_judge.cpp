@@ -341,10 +341,21 @@ GeoJudge::CalibResult GeoJudge::calibrate_now() {
     return CALIB_UNSTABLE;
   }
 
-  ear_base_ = p90;
-  pitch_zero_ = pitch_med;
-  yaw_zero_ = yaw_med;
-  roll_zero_ = roll_med;
+  apply_calibration(p90, pitch_med, yaw_med, roll_med);
+  return CALIB_OK;
+}
+
+void GeoJudge::apply_default_calib() {
+  use_default_calib_ = true;
+  apply_calibration(p_.default_ear_base, 0.f, 0.f, 0.f);
+}
+
+void GeoJudge::apply_calibration(float ear_base, float pitch_zero, float yaw_zero,
+                                 float roll_zero) {
+  ear_base_ = ear_base;
+  pitch_zero_ = pitch_zero;
+  yaw_zero_ = yaw_zero;
+  roll_zero_ = roll_zero;
   calibrated_ = true;
   recent_.clear();
   // 清掉校准前的平滑状态，避免把旧姿势带到新零点上
@@ -364,27 +375,10 @@ GeoJudge::CalibResult GeoJudge::calibrate_now() {
   distract_gap_sec_ = 0.f;
   distract_pause_sec_ = 0.f;
   invalid_gap_sec_ = 0.f;
-  return CALIB_OK;
 }
 
 void GeoJudge::reset_calib() {
-  calibrated_ = false;
-  ear_base_ = 0.f;
-  pitch_zero_ = 0.f;
-  yaw_zero_ = 0.f;
-  roll_zero_ = 0.f;
-  pitch_f_.init = false;
-  yaw_f_.init = false;
-  roll_f_.init = false;
-  smooth_pitch_abs_ = 0.f;
-  smooth_yaw_abs_ = 0.f;
-  smooth_roll_abs_ = 0.f;
-  last_pose_t_ = -1.f;
-  pose_jump_hold_ = 0;
-  has_smooth_pose_ = false;
-  pose_fallback_ = false;
   last_t_ = -1.f;
-  recent_.clear();
   hist_.clear();
   ear_buf_.clear();
   promoted_ = false;
@@ -409,6 +403,28 @@ void GeoJudge::reset_calib() {
   invalid_gap_sec_ = 0.f;
   distract_dir_ = 0;
   off_dir_ = 0;
+
+  // 启动时启用了默认基线就回到默认基线，否则清空并回到未校准
+  if (use_default_calib_) {
+    apply_calibration(p_.default_ear_base, 0.f, 0.f, 0.f);
+  } else {
+    calibrated_ = false;
+    ear_base_ = 0.f;
+    pitch_zero_ = 0.f;
+    yaw_zero_ = 0.f;
+    roll_zero_ = 0.f;
+    pitch_f_.init = false;
+    yaw_f_.init = false;
+    roll_f_.init = false;
+    smooth_pitch_abs_ = 0.f;
+    smooth_yaw_abs_ = 0.f;
+    smooth_roll_abs_ = 0.f;
+    last_pose_t_ = -1.f;
+    pose_jump_hold_ = 0;
+    has_smooth_pose_ = false;
+    pose_fallback_ = false;
+    recent_.clear();
+  }
 }
 
 FrameVerdict GeoJudge::update(float t_sec, const Face& face,

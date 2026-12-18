@@ -66,6 +66,7 @@ bool validate_judge_params(const JudgeParams& p, std::string& error) {
       {"calib_pitch_max_deg", p.calib_pitch_max_deg},
       {"calib_pose_jitter_max_deg", p.calib_pose_jitter_max_deg},
       {"cam_hfov_deg", p.cam_hfov_deg},
+      {"default_ear_base", p.default_ear_base},
       {"hold_l1_sec", p.hold_sec[1]},
       {"hold_l2_sec", p.hold_sec[2]},
       {"hold_l3_sec", p.hold_sec[3]},
@@ -146,6 +147,9 @@ bool validate_judge_params(const JudgeParams& p, std::string& error) {
   if (p.cam_hfov_deg < 0.f || p.cam_hfov_deg >= 180.f) {
     return bad("cam_hfov_deg 必须在 [0, 180) 内");
   }
+  if (!(p.default_ear_base > 0.f && p.default_ear_base <= p.ear_max)) {
+    return bad("default_ear_base 必须在 (0, ear_max] 内");
+  }
   for (int i = 1; i <= 3; ++i) {
     if (p.hold_sec[i] < 0.f) {
       error = "hold_l" + std::to_string(i) + "_sec 不能为负";
@@ -198,6 +202,7 @@ bool parse_judge_params(std::istream& in, JudgeParams& p, bool& loaded,
       {"calib_pitch_max_deg", &p.calib_pitch_max_deg},
       {"calib_pose_jitter_max_deg", &p.calib_pose_jitter_max_deg},
       {"cam_hfov_deg", &p.cam_hfov_deg},
+      {"default_ear_base", &p.default_ear_base},
       {"hold_l1_sec", &p.hold_sec[1]},
       {"hold_l2_sec", &p.hold_sec[2]},
       {"hold_l3_sec", &p.hold_sec[3]},

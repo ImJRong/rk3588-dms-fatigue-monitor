@@ -67,14 +67,14 @@ DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /t
 
 ## 校准
 
-实时模式未校准时顶部显示 `WAIT CALIB`，帧状态为 `CALIB`。校准需要人工确认：
+实时模式启动会先套用 `configs/dms.conf` 里的默认睁眼基线 `default_ear_base`，不用校准就能直接进入判定；效果不满意再手动校准覆盖：
 
 - 按 `C` 或向本机 TCP `127.0.0.1:5001` 发送 `calib`：取最近约 2 秒的有效帧做质检，通过后写入睁眼基线（`p90(EAR)`）和头姿零点
-- 按 `R` 或发送 `reset`：清空校准、基线、零点、PERCLOS 历史、次数统计和分心状态
+- 按 `R` 或发送 `reset`：清空累计状态；实时模式回到默认基线，文件模式回到未校准
 
 校准要求正对镜头、睁眼、头部稳定约 2 秒，且有效帧 ≥15。失败返回 `NO_FACE` / `EYES_NOT_OPEN` / `UNSTABLE` / `NOT_FORWARD`，不覆盖既有基线；完整质检阈值见 [`rules.md`](rules.md#校准质检)。
 
-离线批量测试可加 `DMS_AUTO_CALIB=1` 自动校准一次；实时模式不要自动校准，避免把闭眼或歪头取样成基线。
+离线批量测试可加 `DMS_AUTO_CALIB=1` 自动校准一次；文件模式不套用默认基线，避免把闭眼或歪头取样成基线。
 
 ## 画面与状态
 
@@ -191,7 +191,7 @@ python tools/udp_view.py --ctrl-host <board-ip>
 - **延迟数秒**：检查是否残留多个推流实例（`ps -eo pid,args | grep -E 'dms_geo|ffmpeg'`）。
 - **校准失败**：`NO_FACE` 有效帧不足；`EYES_NOT_OPEN` 取样期闭眼/过暗；`UNSTABLE` 眼睛或头部关键点抖动过大；`NOT_FORWARD` 基准姿势偏航/俯仰超限。均需重新校准。
 - **状态栏显示 `INVALID`**：`invalid_reason=4` 表示眼部关键点几何异常（眼宽过小/左右失衡/EAR 超上限）；眼遮挡先不处理，界面也不再显示 `NO EYES`。
-- **角度显示 `--`**：未校准、无有效头姿，或 2d106det 关键点彻底失败（此时显示 `CANNOT MEASURE`）；WHENet 依赖关键点成功后运行。
+- **角度显示 `--`**：头姿无效，或 2d106det 关键点彻底失败（此时显示 `CANNOT MEASURE`）；WHENet 依赖关键点成功后运行。
 - **闭眼时仍显示 `yaw/pitch`**：正常行为；WHENet 头姿与眼睛有效性解耦，分心计时仍按规则冻结。
 
 ## 文档

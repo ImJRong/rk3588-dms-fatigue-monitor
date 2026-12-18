@@ -826,6 +826,10 @@ int dms_geo_main(int argc, char** argv) {
     float pose_last_p = 0.f, pose_last_y = 0.f, pose_last_r = 0.f;
     dms::GeoJudge judge(static_cast<float>(fps_use), params);
 
+    // 实时模式用默认基线兜底：不手动校准也能直接进入判定，之后按 C / calib 可覆盖。
+    // 文件模式不应用默认值，保留 DMS_AUTO_CALIB 自动校准流程。
+    if (cam_mode) judge.apply_default_calib();
+
     // 批量测试用：视频文件没有交互界面，允许缓冲满 2 秒后自动校准一次。
     // 实时模式必须人工确认，避免把闭眼帧当基线。
     const bool auto_calib = (std::getenv("DMS_AUTO_CALIB") != nullptr);

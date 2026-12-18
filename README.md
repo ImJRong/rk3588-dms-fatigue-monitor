@@ -59,7 +59,7 @@ flowchart TB
     E --> F
 ```
 
-首次使用需先校准：实时模式按 `C` 或通过控制口发送 `calib`；未校准前状态显示 `WAIT CALIB`，不输出疲劳/分心结论。检测与判定分线程并行，模块与线程细节见[系统架构](docs/architecture.md)。
+实时模式启动会用默认基线兜底，直接进入判定；想按本人眼睛重新校准，就按 `C` 或通过控制口发送 `calib`。检测与判定分线程并行，模块与线程细节见[系统架构](docs/architecture.md)。
 
 ## 快速开始
 
@@ -73,7 +73,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
 
 ./build/dms_geo path/to/video.mp4 outputs/video_geo.mp4   # 离线处理
-./build/dms_geo 0                                         # 实时，需先校准
+./build/dms_geo 0                                         # 实时，默认基线兜底
 ```
 
 实时模式按 `C` 校准、按 `R` 重置；离线批量测试可加 `DMS_AUTO_CALIB=1`。

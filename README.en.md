@@ -65,9 +65,9 @@ flowchart TB
     E --> F
 ```
 
-Calibrate before first use: press `C` in live mode or send `calib` over the control port; until then
-the state shows `WAIT CALIB` and no fatigue/distraction conclusion is emitted. Detection and judgement
-run on separate threads; see [Architecture](docs/architecture.md) for modules, queues and threads.
+Live mode starts with a default baseline so judgement works immediately; press `C` or send `calib`
+over the control port to recalibrate for your own eyes. Detection and judgement run on separate
+threads; see [Architecture](docs/architecture.md) for modules, queues and threads.
 
 ## Quick start
 
@@ -82,7 +82,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
 
 ./build/dms_geo path/to/video.mp4 outputs/video_geo.mp4   # offline
-./build/dms_geo 0                                         # live, calibrate first
+./build/dms_geo 0                                         # live, starts with default baseline
 ```
 
 Press `C` to calibrate and `R` to reset in live mode; set `DMS_AUTO_CALIB=1` for offline batch tests.

@@ -86,6 +86,7 @@ struct JudgeParams {
   float ear_open_ratio = 0.75f;    // 睁眼阈 = 基线 × 0.75（回滞退出）
   float ear_min = 0.005f;          // 旧版门控下限；闭眼 EAR 可接近 0，现不再用于有效性判断，保留字段兼容 dms.conf
   float ear_max = 0.50f;           // 关键点异常上界
+  float default_ear_base = 0.207588f;  // 未手动校准时的默认睁眼基线，实时模式兜底
 
   float mar_thr = 0.50f;           // 张嘴阈值
   float mar_min_sec = 1.20f;       // 张嘴持续多久计为一次哈欠
@@ -183,7 +184,9 @@ class GeoJudge {
   };
   // 用最近约 2 秒的缓存帧做一次校准，返回结果；未通过时不改动既有基线
   CalibResult calibrate_now();
-  // 清空校准状态，重新等待人工确认
+  // 用配置里的默认基线兜底校准：未人工确认也能进入判定，之后仍可手动校准覆盖
+  void apply_default_calib();
+  // 清空累计状态；启动时启用了默认基线就回到默认基线，否则回到未校准
   void reset_calib();
   int recent_frames() const { return static_cast<int>(recent_.size()); }
   float last_calib_p90() const { return last_p90_; }
@@ -201,6 +204,9 @@ class GeoJudge {
   static float calc_ear(const float pts[kLandmarkNum][2], const EyeSixIdx& e);
   static float calc_eye_width(const float pts[kLandmarkNum][2], const EyeSixIdx& e);
   static float calc_mar(const float pts[kLandmarkNum][2]);
+  // 写入基线与零点并清掉旧平滑/累计进度
+  void apply_calibration(float ear_base, float pitch_zero, float yaw_zero,
+                         float roll_zero);
   // 分心计时遇闭眼/张嘴/无效帧：短暂冻结，超过一次眨眼最长时长才清零
   void advance_distract_pause(float dt);
   // 无效帧推进连续疲劳/眨眼/哈欠计时，防止跨缺测续命
@@ -210,6 +216,7 @@ class GeoJudge {
 
   JudgeParams p_;                       // 判定阈值（可由配置文件覆盖）
   bool calibrated_ = false;
+  bool use_default_calib_ = false;      // 启动时是否已用默认基线兜底
   float ear_base_ = 0.f;
   float pitch_zero_ = 0.f;
   float yaw_zero_ = 0.f;
