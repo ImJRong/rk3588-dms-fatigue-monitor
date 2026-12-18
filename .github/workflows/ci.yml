@@ -20,5 +20,16 @@ jobs:
         run: |
           python3 -m compileall -q research tools
 
+      - name: 安装 OpenCV 开发依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopencv-dev
+
+      - name: 构建并运行判定单元测试
+        run: |
+          cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-tests -j2
+          ctest --test-dir build-tests --output-on-failure
+
 # 说明：宿主式 runner 无法编译板端程序（缺少 librknnrt 2.5.0 与 RK3588 NPU），
-# 因此 CI 只做与架构无关的语法检查；完整编译在目标板上执行。
+# 因此 CI 只做与架构无关的语法检查和宿主侧 geo_judge 单元测试；完整编译与模型推理在目标板上执行。
