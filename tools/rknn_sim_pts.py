@@ -6,9 +6,8 @@
   本脚本在 WSL 里让 .rknn（模拟器）跑同一批输入，产出 rknn_pts.npy，
   之后再回 Windows 对比两边的 EAR 与判定结果。
 
-用法：
-  cd /mnt/d/driver-dms
-  ~/miniforge3/envs/rknn20/bin/python tools/rknn_sim_pts.py
+用法（仓库根目录）：
+  python tools/rknn_sim_pts.py
 """
 
 import os

@@ -6,9 +6,11 @@
   3. 加 quantized_hybrid_level=1 让这两层留在 float，精度回到 99.5%
   4. toolkit 用 2.5.0（rknn20 环境），1.6.0 不支持 hybrid
 
-跑法：
-  cd /mnt/d/driver-dms
-  ~/miniforge3/envs/rknn20/bin/python tools/convert_rknn.py
+跑法（在仓库根目录）：
+  python tools/convert_rknn.py
+
+数据集默认放在 data/fl3d，也可用环境变量 DMS_FL3D_ROOT 指定。
+校准清单写到 outputs/calib_list.txt（本地生成，不提交）。
 """
 import json
 import os
@@ -22,10 +24,10 @@ ROOT = os.path.dirname(HERE)
 
 ONNX = os.path.join(ROOT, "models", "mobilenet_v3_small_224.onnx")
 RKNN_OUT = os.path.join(ROOT, "models", "mobilenet_v3_small_224.rknn")
-CALIB_TXT = os.path.join(HERE, "calib_list.txt")
+CALIB_TXT = os.path.join(ROOT, "outputs", "calib_list.txt")
 CHECK_TXT = os.path.join(ROOT, "outputs", "rknn_check.txt")
 
-FL3D_ROOT = "/mnt/d/dms-dataset/fl3d"
+FL3D_ROOT = os.environ.get("DMS_FL3D_ROOT", os.path.join(ROOT, "data", "fl3d"))
 FRAMES_DIR = os.path.join(FL3D_ROOT, "classification_frames")
 ANNO_TRAIN = os.path.join(FRAMES_DIR, "annotations_train.json")
 ANNO_TEST = os.path.join(FRAMES_DIR, "annotations_test.json")
@@ -42,6 +44,10 @@ SEED = 42
 
 def build_calib_list():
     """按类别均衡抽校准图。校准集必须覆盖真实分布，否则量化范围偏掉。"""
+    if not os.path.isfile(ANNO_TRAIN):
+        raise SystemExit(
+            "找不到 FL3D 标注：%s\n请把数据集放到 data/fl3d，或设置 DMS_FL3D_ROOT。" % ANNO_TRAIN)
+    os.makedirs(os.path.dirname(CALIB_TXT), exist_ok=True)
     with open(ANNO_TRAIN, encoding="utf-8") as f:
         anno = json.load(f)
     by_cls = {}

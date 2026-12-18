@@ -12,7 +12,8 @@
 //       models/whenet_int8_hybrid.rknn
 //       configs/dms.conf（可选，缺失时使用内置默认值，与发布配置一致）
 // 输出：mp4（顶部状态栏 + 头部方向圆盘）、逐帧 CSV、等级上升时的截图 outputs/events/
-// 控制：TCP 5001，单行文本协议 calib / reset / status
+// 控制：TCP 5001，单行文本协议 calib / reset / status；默认只监听 127.0.0.1，
+//       局域网访问需显式设置 DMS_CTRL_BIND=0.0.0.0
 //
 // 判定规则见 docs/rules.md，使用说明见 docs/usage.md。
 
@@ -20,6 +21,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -51,6 +53,7 @@
 #include "face_landmark.hpp"
 #include "head_pose_whenet.hpp"  // WHENet 224x224 头姿回归
 #include "geo_judge.hpp"
+#include "judge_config.hpp"
 
 namespace {
 
@@ -60,80 +63,22 @@ const char* kModelWhenet = "models/whenet_int8_hybrid.rknn";
 const char* kConfigPath = "configs/dms.conf";
 
 // 从 configs/dms.conf 读取判定阈值；文件不存在时保留默认值，不报错。
-//
-// 格式：每行 "key = value"，# 之后为注释。
-void load_params(const char* path, dms::JudgeParams& p, bool& loaded) {
+// 解析与校验在 core/judge_config 中完成，配置写错时打印原因并返回 false。
+bool load_params(const char* path, dms::JudgeParams& p, bool& loaded) {
   loaded = false;
   std::ifstream ifs(path);
-  if (!ifs.is_open()) return;
+  if (!ifs.is_open()) return true;
 
-  // 建一张 key → 目标地址 的表，循环里按名字找，避免一长串 if-else
-  struct Item { const char* k; float* dst; };
-  const Item items[] = {
-      {"ear_close_ratio", &p.ear_close_ratio},
-      {"ear_open_ratio", &p.ear_open_ratio},
-      {"ear_min", &p.ear_min},
-      {"ear_max", &p.ear_max},
-      {"mar_thr", &p.mar_thr},
-      {"mar_min_sec", &p.mar_min_sec},
-      {"microsleep_sec", &p.microsleep_sec},
-      {"level2_sec", &p.level2_sec},
-      {"level3_sec", &p.level3_sec},
-      {"perclos_warn", &p.perclos_warn},
-      {"perclos_alarm", &p.perclos_alarm},
-      {"perclos_warn_hold_sec", &p.perclos_warn_hold_sec},
-      {"perclos_alarm_hold_sec", &p.perclos_alarm_hold_sec},
-      {"window_sec", &p.window_sec},
-      {"blink_window_sec", &p.blink_window_sec},
-      {"blink_min_sec", &p.blink_min_sec},
-      {"blink_max_sec", &p.blink_max_sec},
-      {"close_min_sec", &p.close_min_sec},
-      {"yaw_max", &p.yaw_max},
-      {"pitch_max", &p.pitch_max},
-      {"distract_start_deg", &p.distract_start_deg},
-      {"distract_exit_deg", &p.distract_exit_deg},
-      {"yaw_distract_deg", &p.yaw_distract_deg},
-      {"pitch_distract_deg", &p.pitch_distract_deg},
-      {"distract_hold_sec", &p.distract_hold_sec},
-      {"distract_window_sec", &p.distract_window_sec},
-      {"calib_yaw_max_deg", &p.calib_yaw_max_deg},
-      {"calib_pitch_max_deg", &p.calib_pitch_max_deg},
-      {"calib_pose_jitter_max_deg", &p.calib_pose_jitter_max_deg},
-      {"cam_hfov_deg", &p.cam_hfov_deg},
-      {"hold_l1_sec", &p.hold_sec[1]},
-      {"hold_l2_sec", &p.hold_sec[2]},
-      {"hold_l3_sec", &p.hold_sec[3]},
-  };
-
-  std::string line;
-  int applied = 0;
-  while (std::getline(ifs, line)) {
-    const auto hash = line.find('#');
-    if (hash != std::string::npos) line.resize(hash);
-    const auto eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    std::string key = line.substr(0, eq);
-    std::string val = line.substr(eq + 1);
-    // 去掉首尾空白
-    auto trim = [](std::string& s) {
-      const char* ws = " \t\r\n";
-      s.erase(0, s.find_first_not_of(ws) == std::string::npos ? s.size()
-                                                              : s.find_first_not_of(ws));
-      s.erase(s.find_last_not_of(ws) == std::string::npos ? 0
-                                                          : s.find_last_not_of(ws) + 1);
-    };
-    trim(key);
-    trim(val);
-    if (key.empty() || val.empty()) continue;
-    for (const auto& it : items) {
-      if (key == it.k) {
-        *it.dst = static_cast<float>(std::atof(val.c_str()));
-        ++applied;
-        break;
-      }
-    }
+  std::vector<std::string> warnings;
+  std::string error;
+  if (!dms::parse_judge_params(ifs, p, loaded, warnings, error)) {
+    std::fprintf(stderr, "[错误] 配置 %s 无效：%s\n", path, error.c_str());
+    return false;
   }
-  loaded = applied > 0;
+  for (const auto& w : warnings) {
+    std::fprintf(stderr, "[配置] %s\n", w.c_str());
+  }
+  return true;
 }
 
 // 面板状态去抖。
@@ -581,24 +526,25 @@ class FrameGrabber {
   std::thread th_;
 };
 
-// 控制口：单行文本协议，一次连接处理一条命令。
+// 控制口：单行文本协议，一次连接处理一条命令；默认只监听 127.0.0.1。
 //
-//   echo calib  | nc <ip> 5001   ->  OK base=0.213 thr=0.128
-//   echo reset  | nc <ip> 5001   ->  OK reset
-//   echo status | nc <ip> 5001   ->  STATUS calib=1 base=0.213
+//   echo calib  | nc 127.0.0.1 5001  ->  OK base=0.213 thr=0.128
+//   echo reset  | nc 127.0.0.1 5001  ->  OK reset
+//   echo status | nc 127.0.0.1 5001  ->  STATUS calib=1 base=0.213
 //
 // 命令的「执行」放在主循环里做（poll），服务线程只负责收发。
 // 这样校准读到的帧缓存和判定用的完全同源，不会出现两份状态。
 class CtrlServer {
  public:
-  CtrlServer(int port, dms::GeoJudge& judge) : judge_(judge) {
+  CtrlServer(int port, dms::GeoJudge& judge, uint32_t bind_addr)
+      : judge_(judge) {
     fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd_ < 0) return;
     int on = 1;
     ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_addr.s_addr = bind_addr;
     addr.sin_port = htons(static_cast<uint16_t>(port));
     if (::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
         ::listen(fd_, 4) != 0) {
@@ -755,6 +701,11 @@ int dms_geo_main(int argc, char** argv) {
 
   const bool cam_mode = is_camera(input);
 
+  // 判定阈值：先读配置，读不到就用内置默认值；配置写错时直接退出。
+  dms::JudgeParams params;
+  bool cfg_loaded = false;
+  if (!load_params(kConfigPath, params, cfg_loaded)) return 1;
+
   // 管道模式：把「处理后的原始帧」写到标准输出，交给 ffmpeg 编码成 H.264 推流。
   // 做法：先把 stdout 的句柄存下来，再把 stdout 重定向到 stderr，
   // 这样原有的 printf 日志自动走 stderr，不会污染视频数据流。
@@ -844,10 +795,6 @@ int dms_geo_main(int argc, char** argv) {
   }
 
   try {
-    // 判定阈值：先读配置，读不到就用内置默认值
-    dms::JudgeParams params;
-    bool cfg_loaded = false;
-    load_params(kConfigPath, params, cfg_loaded);
     std::printf("阈值配置 %s%s\n", kConfigPath, cfg_loaded ? "（已加载）" : "（用默认值）");
 
     // 每个检测器实例独占一个 NPU 核：YuNet 单帧 15–19 ms 是整条链路的最大头，
@@ -883,9 +830,22 @@ int dms_geo_main(int argc, char** argv) {
     // 实时模式必须人工确认，避免把闭眼帧当基线。
     const bool auto_calib = (std::getenv("DMS_AUTO_CALIB") != nullptr);
 
-    // 控制口：板子无输入设备，校准等操作由观看端通过 TCP 下发
-    CtrlServer ctrl(5001, judge);
-    std::printf("[ctrl] %s 5001\n", ctrl.ok() ? "listen" : "bind失败");
+    // 控制口默认只绑定本机回环地址；需要局域网校准时显式设置
+    // DMS_CTRL_BIND=0.0.0.0，避免默认把控制口暴露给同网段设备。
+    const char* env_ctrl_bind = std::getenv("DMS_CTRL_BIND");
+    std::string ctrl_bind =
+        (env_ctrl_bind && *env_ctrl_bind) ? env_ctrl_bind : "127.0.0.1";
+    in_addr ctrl_addr{};
+    if (::inet_pton(AF_INET, ctrl_bind.c_str(), &ctrl_addr) != 1) {
+      std::printf("[ctrl] DMS_CTRL_BIND=%s 不是 IPv4 地址，改用 127.0.0.1\n",
+                  ctrl_bind.c_str());
+      ctrl_bind = "127.0.0.1";
+      ::inet_pton(AF_INET, ctrl_bind.c_str(), &ctrl_addr);
+    }
+    CtrlServer ctrl(5001, judge, ctrl_addr.s_addr);
+    std::printf("[ctrl] %s %s:5001%s\n", ctrl.ok() ? "listen" : "bind失败",
+                ctrl_bind.c_str(),
+                ctrl_bind == "127.0.0.1" ? "（仅本机）" : "（非本机可访问）");
 
     // 输出目录必须先建：VideoWriter 打开失败只打印警告、不会中止，
     // 目录缺失时表现为「视频凭空没生成」，只剩一份 CSV，很难察觉。
@@ -913,7 +873,7 @@ int dms_geo_main(int argc, char** argv) {
     // 所以实时模式改成「边跑边写」，文件模式下仍先在内存拼好再一次性落盘。
     const std::string csv_header =
         "frame,time_sec,state,ear,mar,pitch,yaw,closed_sec,perclos,yawns,blink_per_min,"
-        "level,conclusion,dist_ratio,dist_sec,dist_dir,dist_alert";
+        "level,conclusion,dist_ratio,dist_sec,dist_dir,dist_alert,invalid_reason";
     std::vector<std::string> csv_rows;
     std::ofstream csv_live;
     if (cam_mode) {
@@ -928,7 +888,8 @@ int dms_geo_main(int argc, char** argv) {
       csv_rows.push_back(csv_header);
     }
 
-    int idx = 0, n_valid = 0, n_closed = 0, n_yawn = 0, max_level = 0;
+    int idx = 0, n_valid = 0, n_calib = 0, n_closed = 0, n_yawn = 0, max_level = 0;
+    std::vector<float> ear_samples;
     double ms_det_sum = 0, ms_lm_sum = 0;
     dms::FrameVerdict last;
     DisplayFilter disp;          // 只作用于面板显示，不影响内部统计
@@ -936,8 +897,9 @@ int dms_geo_main(int argc, char** argv) {
     int no_face_frames = 0;      // 连续未检出帧数，超过阈值就作废旧框
     float roi_cx = 0.f, roi_cy = 0.f;   // 平滑后的取景中心
     bool roi_init = false;
-    // 无效帧原因计数，按 300 帧（约 10 秒）汇总一次并清零
+    // 无效帧原因计数：inv_cnt 按 300 帧窗口打印并清零，inv_total 留到退出汇总
     int inv_cnt[6] = {0, 0, 0, 0, 0, 0};
+    int inv_total[6] = {0, 0, 0, 0, 0, 0};
     // 分段计时：只统计最近 30 帧，定位「时间到底花在哪」
     double ms_cap = 0, ms_draw = 0;
     int n_timing = 0;
@@ -1140,10 +1102,15 @@ int dms_geo_main(int argc, char** argv) {
       ms_lm_sum += std::chrono::duration<double, std::milli>(t2 - t_lm0).count();
 
       if (lm_ok) {
-        ++n_valid;
-        if (v.state == dms::GEO_CLOSED) ++n_closed;
-        if (v.state == dms::GEO_YAWN) ++n_yawn;
-        max_level = std::max(max_level, v.level);
+        if (v.state == dms::GEO_CALIB) {
+          ++n_calib;
+        } else if (v.invalid_reason == 0) {
+          ++n_valid;
+          if (v.state == dms::GEO_CLOSED) ++n_closed;
+          if (v.state == dms::GEO_YAWN) ++n_yawn;
+          max_level = std::max(max_level, v.level);
+          ear_samples.push_back(v.ear);
+        }
         last = v;
       }
 
@@ -1197,7 +1164,10 @@ int dms_geo_main(int argc, char** argv) {
       if (lm_ok) prev_dist_alert = v.distract_alert;
 
       // 摄像头模式下即使没人看也画面板：快照要带面板才有观察价值
-      if (v.invalid_reason >= 1 && v.invalid_reason <= 5) ++inv_cnt[v.invalid_reason];
+      if (v.invalid_reason >= 1 && v.invalid_reason <= 5) {
+        ++inv_cnt[v.invalid_reason];
+        ++inv_total[v.invalid_reason];
+      }
       if (idx > 0 && idx % 300 == 0) {
         const int tot = inv_cnt[1] + inv_cnt[2] + inv_cnt[3] + inv_cnt[4] + inv_cnt[5];
         if (tot > 0) {
@@ -1313,13 +1283,13 @@ int dms_geo_main(int argc, char** argv) {
         cv::imwrite("outputs/live/last.jpg", frame);
       }
 
-      char row[320];
+      char row[384];
       std::snprintf(row, sizeof(row),
-                    "%d,%.3f,%s,%.4f,%.4f,%.1f,%.1f,%.2f,%.4f,%d,%.0f,%d,%s,%.4f,%.2f,%d,%d",
+                    "%d,%.3f,%s,%.4f,%.4f,%.1f,%.1f,%.2f,%.4f,%d,%.0f,%d,%s,%.4f,%.2f,%d,%d,%d",
                     idx, t_sec, state_name(v.state), v.ear, v.mar, v.pitch, v.yaw, v.closed_sec,
                     v.perclos, v.yawn_count, v.blink_per_min, v.level, v.conclusion,
                     v.distraction_ratio, v.distract_sec, v.distract_dir,
-                    (int)v.distract_alert);
+                    (int)v.distract_alert, v.invalid_reason);
       if (csv_live.is_open()) {
         csv_live << row << "\n";
         if (idx % 300 == 0) csv_live.flush();   // 定期落盘，中途 Ctrl+C 也不丢太多
@@ -1397,17 +1367,36 @@ int dms_geo_main(int argc, char** argv) {
       }
     }
 
-    std::printf("\n总帧 %d，有效 %d（%.0f%%）\n", idx, n_valid,
-                idx > 0 ? 100.0 * n_valid / idx : 0.0);
+    const int n_invalid =
+        inv_total[1] + inv_total[2] + inv_total[3] + inv_total[4] + inv_total[5];
+    const auto pct = [&](int n) { return idx > 0 ? 100.0 * n / idx : 0.0; };
+    std::printf("\n总帧 %d，有效 %d（%.1f%%），无效 %d（%.1f%%）",
+                idx, n_valid, pct(n_valid), n_invalid, pct(n_invalid));
+    if (n_calib > 0) std::printf("，待校准 %d（%.1f%%）", n_calib, pct(n_calib));
+    std::printf("\n");
+    if (n_invalid > 0) {
+      std::printf("无效原因：几何/关键点 %d，置信度 %d，保留 %d，眼部几何 %d，姿态 %d\n",
+                  inv_total[1], inv_total[2], inv_total[3], inv_total[4], inv_total[5]);
+    }
     std::printf("闭眼帧 %d，张嘴帧 %d，最高等级 L%d\n", n_closed, n_yawn, max_level);
+    if (!ear_samples.empty()) {
+      std::sort(ear_samples.begin(), ear_samples.end());
+      auto pctl = [&](double p) {
+        const size_t i = static_cast<size_t>(
+            std::min<double>(ear_samples.size() - 1, p * (ear_samples.size() - 1)));
+        return ear_samples[i];
+      };
+      std::printf("EAR 分位 p10 %.3f / p50 %.3f / p90 %.3f（%zu 帧）\n",
+                  pctl(0.10), pctl(0.50), pctl(0.90), ear_samples.size());
+    }
     std::printf("平均耗时 检测 %.1f ms + 关键点 %.1f ms = %.1f ms/帧\n",
                 idx > 0 ? ms_det_sum / idx : 0.0, idx > 0 ? ms_lm_sum / idx : 0.0,
                 idx > 0 ? (ms_det_sum + ms_lm_sum) / idx : 0.0);
-    if (cam_mode && idx > 0) {
-      // 实时模式额外报「端到端帧率」：这才是摄像头掉不掉帧的真实答案
+    if (idx > 0) {
       const double elapsed = std::chrono::duration<double>(
                                  std::chrono::steady_clock::now() - t_start).count();
-      std::printf("端到端 %.1f 帧/秒（%.1f 秒处理 %d 帧）\n",
+      std::printf("%s %.1f 帧/秒（%.1f 秒处理 %d 帧）\n",
+                  cam_mode ? "端到端" : "处理",
                   elapsed > 0 ? idx / elapsed : 0.0, elapsed, idx);
     }
     if (n_valid > 0) {

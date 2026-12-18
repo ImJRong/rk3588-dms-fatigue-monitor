@@ -9,8 +9,13 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #include "geo_judge.hpp"
+#include "judge_config.hpp"
 
 namespace {
 
@@ -210,6 +215,62 @@ void test_reset_calib() {
   CHECK(v.state == dms::GEO_CALIB, "after reset_calib state should wait for calibration");
 }
 
+// 7) 配置解析与校验：已知项生效、未知项警告、非法值/矛盾关系报错。
+void test_params_config() {
+  std::string err;
+  dms::JudgeParams def;
+  CHECK(dms::validate_judge_params(def, err), "default params should be valid");
+
+  {
+    std::istringstream in(
+        "ear_close_ratio = 0.35\n"
+        "unknown_key = 1\n"
+        "blink_max_sec = 0.45\n");
+    dms::JudgeParams p;
+    bool loaded = false;
+    std::vector<std::string> warnings;
+    CHECK(dms::parse_judge_params(in, p, loaded, warnings, err),
+          "valid config should parse");
+    CHECK(loaded, "config with known keys should be marked loaded");
+    CHECK(warnings.size() == 1, "unknown key should produce one warning");
+    CHECK(std::fabs(p.ear_close_ratio - 0.35f) < 1e-6f,
+          "known key should override default");
+    CHECK(std::fabs(p.blink_max_sec - 0.45f) < 1e-6f,
+          "second known key should override default");
+  }
+  {
+    std::istringstream in("ear_close_ratio = 0.8\near_open_ratio = 0.7\n");
+    dms::JudgeParams p;
+    bool loaded = false;
+    std::vector<std::string> warnings;
+    CHECK(!dms::parse_judge_params(in, p, loaded, warnings, err),
+          "close >= open should fail validation");
+    CHECK(err.find("ear_open_ratio") != std::string::npos,
+          "error should name the invalid relation");
+  }
+  {
+    std::istringstream in("microsleep_sec = abc\n");
+    dms::JudgeParams p;
+    bool loaded = false;
+    std::vector<std::string> warnings;
+    CHECK(!dms::parse_judge_params(in, p, loaded, warnings, err),
+          "non-numeric value should fail");
+  }
+  {
+    std::istringstream in("ear_close_ratio = 0.40\nthis line has no equals\n");
+    dms::JudgeParams p;
+    bool loaded = false;
+    std::vector<std::string> warnings;
+    CHECK(!dms::parse_judge_params(in, p, loaded, warnings, err),
+          "line without '=' should fail");
+  }
+  {
+    dms::JudgeParams p;
+    p.ear_max = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!dms::validate_judge_params(p, err), "NaN parameter should fail");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -224,6 +285,7 @@ int main() {
       {"distraction_freeze_and_clear", test_distraction_freeze_and_clear},
       {"invalid_frames", test_invalid_frames},
       {"reset_calib", test_reset_calib},
+      {"params_config", test_params_config},
   };
 
   for (const auto& c : cases) {

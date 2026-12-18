@@ -9,7 +9,8 @@ import os
 CLASSES = ["alert", "microsleep", "yawning"]
 CLS2ID = {c: i for i, c in enumerate(CLASSES)}
 
-FL3D_ROOT = r"D:\dms-dataset\fl3d"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FL3D_ROOT = os.environ.get("DMS_FL3D_ROOT", os.path.join(ROOT, "data", "fl3d"))
 FRAMES_DIR = os.path.join(FL3D_ROOT, "classification_frames")
 
 
@@ -21,7 +22,8 @@ def load_split(split):
         raw = json.load(f)
     items = []
     for key, v in raw.items():
-        img_path = FL3D_ROOT + key[1:].replace("/", "\\")
+        rel = key[2:] if key.startswith("./") else key.lstrip("/")
+        img_path = os.path.join(FL3D_ROOT, rel.replace("/", os.sep))
         items.append((img_path, v["driver_state"], v["landmarks"]))
     return items
 

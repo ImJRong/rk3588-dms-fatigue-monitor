@@ -53,6 +53,7 @@ add_library(dms_core STATIC
     src/core/face_landmark.cpp
     src/core/head_pose_whenet.cpp
     src/core/geo_judge.cpp
+    src/core/judge_config.cpp
     src/core/perclos.cpp
     src/core/legacy_classifier.cpp)
 target_include_directories(dms_core PUBLIC ${DMS_PUBLIC_INCLUDE})

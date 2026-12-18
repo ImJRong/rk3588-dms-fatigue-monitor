@@ -16,7 +16,8 @@ find_package(OpenCV REQUIRED COMPONENTS core calib3d)
 
 add_executable(test_geo_judge
     test_geo_judge.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../board/src/core/geo_judge.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../board/src/core/geo_judge.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../board/src/core/judge_config.cpp)
 target_include_directories(test_geo_judge PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../board/src/core
     ${OpenCV_INCLUDE_DIRS})

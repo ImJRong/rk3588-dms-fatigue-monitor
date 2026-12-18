@@ -13,6 +13,7 @@
     python tools/udp_view.py --url <自定义地址>
 
 板端地址也可用环境变量 DMS_CTRL_HOST 指定，默认 127.0.0.1。
+用 --ctrl-host 连其他机器时，板端需先设 DMS_CTRL_BIND=0.0.0.0 放开控制口。
 控制协议：TCP 单行文本，一次连接一条命令，板端回一行结果。
 """
 

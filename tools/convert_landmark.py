@@ -11,8 +11,9 @@
   3. 输入 RGB、NHWC、uint8
 
 跑法（WSL，用已安装 rknn-toolkit2 的 conda 环境）：
-  cd /mnt/d/driver-dms
-  ~/miniforge3/envs/rknn20/bin/python tools/convert_landmark.py
+  python tools/convert_landmark.py
+  # 自定义校准清单时用 --calib-list 或环境变量 DMS_CALIB_LIST
+  # 默认读取 outputs/calib_list.txt（可由 convert_rknn.py 生成）
 
 产出：
   models/2d106det.rknn
@@ -35,7 +36,8 @@ ONNX = os.path.join(ROOT, "models", "2d106det.onnx")
 ONNX_FIXED = os.path.join(ROOT, "models", "2d106det_fixed.onnx")
 RKNN_OUT = os.path.join(ROOT, "models", "2d106det.rknn")
 YUNET = os.path.join(ROOT, "models", "face_detection_yunet_2023mar.onnx")
-CALIB_TXT = os.path.join(HERE, "calib_list.txt")   # 每行一个图片绝对路径
+CALIB_TXT = os.environ.get("DMS_CALIB_LIST",
+                           os.path.join(ROOT, "outputs", "calib_list.txt"))
 CHECK_TXT = os.path.join(ROOT, "outputs", "rknn_landmark_check.txt")
 
 IN_SIZE = 192
@@ -75,6 +77,8 @@ def main():
     ap = argparse.ArgumentParser(description="2d106det ONNX -> RKNN")
     ap.add_argument("--fp16", action="store_true",
                     help="不做 INT8 量化，转成 FP16（精度无损，模型约大 2 倍）")
+    ap.add_argument("--calib-list", default=CALIB_TXT,
+                    help="每行一个图片路径；默认 outputs/calib_list.txt")
     args = ap.parse_args()
 
     from rknn.api import RKNN
@@ -86,7 +90,12 @@ def main():
     det = cv2.FaceDetectorYN.create(YUNET, "", (320, 320), 0.5, 0.3, 5000)
 
     # ---- 1. 生成校准样本（必须是裁剪后的 192x192）----
-    paths = load_list(CALIB_TXT)
+    if not os.path.isfile(args.calib_list):
+        print("[错误] 找不到校准列表：%s" % args.calib_list)
+        print("  可先运行 tools/convert_rknn.py 生成 outputs/calib_list.txt，")
+        print("  或用 --calib-list / 环境变量 DMS_CALIB_LIST 指定自己的清单。")
+        return 1
+    paths = load_list(args.calib_list)
     random.seed(SEED)
     random.shuffle(paths)
 
@@ -110,7 +119,7 @@ def main():
 
         print("校准样本 %d 张（从 %d 条候选中筛出）" % (len(calib_files), len(paths)))
         if len(calib_files) < 50:
-            print("[错误] 有效校准样本太少，检查 calib_list.txt 里的图片是否有脸")
+            print("[错误] 有效校准样本太少，检查校准清单里的图片是否有脸")
             return 1
 
         # toolkit 2.5.0 的 build(dataset=...) 只接受「txt 文件路径」这个字符串，

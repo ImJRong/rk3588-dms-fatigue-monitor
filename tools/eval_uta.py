@@ -13,7 +13,8 @@
 保证与主系统一致——不是另写一套。
 
 用法：
-    python tools/eval_uta.py --subjects 01,02,03,04,05 --len len60
+    python tools/eval_uta.py --uta-root /path/to/UTA-RLDD --subjects 01,02 --len len60
+    # 也可用环境变量 DMS_UTA_ROOT 指定数据目录
 """
 
 import argparse
@@ -26,7 +27,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-UTA = r"D:\dms-dataset\uta-rldd\UTA-RLDD Face Cropped Video"
+UTA = os.environ.get("DMS_UTA_ROOT", "")
 
 YUNET = os.path.join(ROOT, "models", "face_detection_yunet_2023mar.onnx")
 LANDMARK = os.path.join(ROOT, "models", "2d106det.onnx")
@@ -110,7 +111,13 @@ def main():
     ap.add_argument("--subjects", default="01,02,03,04,05")
     ap.add_argument("--len", default="len60", choices=["len30", "len60"])
     ap.add_argument("--clips", type=int, default=1, help="每个类别取几段")
+    ap.add_argument("--uta-root", default=UTA,
+                    help="UTA-RLDD Face Cropped Video 目录；也可设 DMS_UTA_ROOT")
     args = ap.parse_args()
+    if not args.uta_root or not os.path.isdir(args.uta_root):
+        print("[错误] 找不到 UTA-RLDD 数据目录：%s" % (args.uta_root or "未指定"))
+        print("  用法：--uta-root /path/to/UTA-RLDD 或设置环境变量 DMS_UTA_ROOT")
+        return 2
 
     mod = load_judge()
     sess = mod.ort.InferenceSession(LANDMARK, providers=["CPUExecutionProvider"])
@@ -122,7 +129,7 @@ def main():
 
     summary = []
     for sid in args.subjects.split(","):
-        sdir = os.path.join(UTA, args.len, sid)
+        sdir = os.path.join(args.uta_root, args.len, sid)
         alert_dir = os.path.join(sdir, "0")
         drowsy_dir = os.path.join(sdir, "10")
         if not os.path.isdir(alert_dir):
