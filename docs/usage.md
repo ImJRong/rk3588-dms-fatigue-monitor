@@ -128,6 +128,17 @@ python3 tools/eval_geo.py outputs/test1_geo.csv outputs/test2_geo.csv --out outp
 
 编码为 libx264 zerolatency，单进程完成编码与封装；`DMS_ENC=mpp` 可切回 MPP 硬编链路。
 
+### 浏览器观看前置条件
+
+用 `sh tools/vpu_browser.sh` 在电脑浏览器看实时画面，板端除编译依赖外还要：
+
+- 有摄像头 `/dev/video0`
+- 装了 ffmpeg（含 libx264）和 python3
+- 装了 MediaMTX，二进制放在 `~/mtx/mediamtx`；脚本检测到 MediaMTX 未运行时，会从该路径自动拉起，没有它浏览器就连不上画面
+
+MediaMTX 从官方 release 下载 `linux_arm64v8` 版本（例如 `mediamtx_v1.x.x_linux_arm64v8.tar.gz`），解压得到 `mediamtx`，放到 `~/mtx/` 下即可。
+
+
 | 方式 | 板端命令 | 观看端 |
 |---|---|---|
 | 局域网窗口 | `sh tools/vpu_udp.sh [default\|720p]` | PC 上 `python tools/udp_view.py` |
