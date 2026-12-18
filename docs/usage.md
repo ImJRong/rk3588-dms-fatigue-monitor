@@ -1,6 +1,6 @@
 # 使用说明
 
-这里写板端环境、编译运行、校准、画面状态、推流、输出和排障。项目概览见根目录 [`README.md`](../README.md)，判定公式与限制见 [`rules.md`](rules.md)，模型清单与转换见 [`models/README.md`](../models/README.md)。
+本说明涵盖板端环境、编译运行、校准、画面状态、推流、输出和排障。项目概览见根目录 [`README.md`](../README.md)，判定公式与限制见 [`rules.md`](rules.md)，模型清单与转换见 [`models/README.md`](../models/README.md)。
 
 主链路：视频帧 → YuNet 人脸检测（双 NPU 核）→ 2d106det 106 关键点 → WHENet 头姿（NPU 核 2，默认每 2 帧）→ EAR / MAR + `GeoJudge` → L0–L3 疲劳 + `DIST` 分心 + 状态栏/圆盘。
 

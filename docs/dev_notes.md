@@ -1,6 +1,6 @@
 # 开发记录
 
-开发过程、实验数据和踩过的坑都记在这里；当前做法以 [`README.md`](../README.md)、[`usage.md`](usage.md) 和 [`rules.md`](rules.md) 为准。
+记录开发过程、实验数据和踩坑复盘；当前做法以 [`README.md`](../README.md)、[`usage.md`](usage.md) 和 [`rules.md`](rules.md) 为准。
 
 ## 当前状态
 

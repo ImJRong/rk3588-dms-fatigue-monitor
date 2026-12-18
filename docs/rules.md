@@ -1,6 +1,6 @@
 # 判定规则与参数
 
-这里列出 EAR / MAR / WHENet 头姿的测量公式、疲劳和分心判定阈值、校准质检与已知限制。阈值以 `configs/dms.conf` 和 `board/src/core/geo_judge.hpp` 的默认值为准；操作步骤见 [`usage.md`](usage.md)，历史实验见 [`dev_notes.md`](dev_notes.md)。
+本说明列出 EAR / MAR / WHENet 头姿的测量公式、疲劳和分心判定阈值、校准质检与已知限制。阈值以 `configs/dms.conf` 和 `board/src/core/geo_judge.hpp` 的默认值为准；操作步骤见 [`usage.md`](usage.md)，历史实验见 [`dev_notes.md`](dev_notes.md)。
 
 ## 测量值
 
