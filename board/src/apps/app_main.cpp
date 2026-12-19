@@ -1,8 +1,8 @@
-// 五个入口共用一个可执行文件。
+// 六个入口共用一个可执行文件。
 //
 // 板端和脚本一直按 build/dms_geo、build/dms_probe 这些名字调用，所以构建时
 // 会在旁边生成同名软链；程序启动时按 argv[0] 分派，命令行参数保持原样。
-// 也支持显式子命令：dms geo / dms demo / dms debug / dms probe / dms compare。
+// 也支持显式子命令：dms geo / dms demo / dms debug / dms probe / dms compare / dms bench。
 
 #include <cstring>
 #include <string>
@@ -12,6 +12,7 @@ int dms_demo_main(int argc, char** argv);
 int dms_debug_main(int argc, char** argv);
 int dms_probe_main(int argc, char** argv);
 int dms_compare_main(int argc, char** argv);
+int dms_bench_main(int argc, char** argv);
 
 namespace {
 
@@ -34,6 +35,7 @@ int main(int argc, char** argv) {
   if (self == "dms_debug") return dms_debug_main(argc, argv);
   if (self == "dms_probe") return dms_probe_main(argc, argv);
   if (self == "dms_compare") return dms_compare_main(argc, argv);
+  if (self == "dms_bench") return dms_bench_main(argc, argv);
 
   // 以 dms 本体调用时，第一个参数是子命令；没有子命令则默认走主链路。
   if (argc > 1) {
@@ -43,6 +45,7 @@ int main(int argc, char** argv) {
     else if (sub == "debug") fn = dms_debug_main;
     else if (sub == "probe") fn = dms_probe_main;
     else if (sub == "compare") fn = dms_compare_main;
+    else if (sub == "bench") fn = dms_bench_main;
     else if (sub == "geo") fn = dms_geo_main;
     if (fn != nullptr) {
       // 子命令从参数里摘掉，其余原样传给对应入口

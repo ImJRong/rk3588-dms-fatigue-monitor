@@ -14,6 +14,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "rknn_api.h"
+#include "stage_prof.hpp"
 
 namespace dms {
 
@@ -127,6 +128,7 @@ bool HeadPoseWhenet::infer(const cv::Mat& frame, const Face& face,
   cv::Mat rgb;
   cv::cvtColor(crop, rgb, cv::COLOR_BGR2RGB);
   if (!rgb.isContinuous()) rgb = rgb.clone();
+  DMS_STAGE_MARK(POSE_PRE);   // 预处理结束（未启用计时时为空操作）
 
   rknn_input inputs[1];
   std::memset(inputs, 0, sizeof(inputs));
@@ -150,6 +152,7 @@ bool HeadPoseWhenet::infer(const cv::Mat& frame, const Face& face,
     rknn_outputs_release(impl_->ctx, impl_->n_output, outputs.data());
     return false;
   }
+  DMS_STAGE_MARK(POSE_RUN);   // NPU 推理结束
   const float* raw = static_cast<const float*>(outputs[0].buf);
   // ONNX/RKNN 模型输出顺序固定为 [yaw, roll, pitch]
   const float wh_yaw = raw[0];
@@ -165,6 +168,7 @@ bool HeadPoseWhenet::infer(const cv::Mat& frame, const Face& face,
 
   const auto t1 = std::chrono::steady_clock::now();
   impl_->ms = static_cast<float>(std::chrono::duration<double, std::milli>(t1 - t0).count());
+  DMS_STAGE_MARK(POSE_POST);   // 后处理结束
   return true;
 }
 

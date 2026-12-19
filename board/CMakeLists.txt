@@ -68,12 +68,13 @@ add_executable(dms
     src/apps/dms_demo.cpp
     src/apps/dms_probe.cpp
     src/apps/dms_debug.cpp
-    src/apps/dms_compare.cpp)
+    src/apps/dms_compare.cpp
+    src/apps/dms_bench.cpp)
 target_link_libraries(dms PRIVATE dms_core)
 
 # 生成同名软链：./build/dms_geo 仍然可用
 if(UNIX)
-  foreach(alias dms_geo dms_demo dms_probe dms_debug dms_compare)
+  foreach(alias dms_geo dms_demo dms_probe dms_debug dms_compare dms_bench)
     add_custom_command(TARGET dms POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:dms>/${alias}"
         COMMAND ${CMAKE_COMMAND} -E create_symlink dms "$<TARGET_FILE_DIR:dms>/${alias}")

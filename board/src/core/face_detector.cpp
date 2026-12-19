@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "rknn_api.h"
+#include "stage_prof.hpp"
 
 namespace dms {
 
@@ -121,6 +122,8 @@ std::vector<Face> FaceDetector::detect(const cv::Mat& frame) {
     resized.copyTo(canvas(cv::Rect(0, 0, nw, nh)));
   }
 
+  DMS_STAGE_MARK(DET_PRE);   // 预处理结束（未启用计时时为空操作）
+
   // YuNet 不做归一化：blobFromImage 默认 scale=1、mean=0，直接喂 BGR 原值
   rknn_input in;
   std::memset(&in, 0, sizeof(in));
@@ -141,6 +144,7 @@ std::vector<Face> FaceDetector::detect(const cv::Mat& frame) {
     outs[i].want_float = 1;
   }
   if (rknn_outputs_get(impl_->ctx, N_OUT, outs.data(), nullptr) != 0) return result;
+  DMS_STAGE_MARK(DET_RUN);   // NPU 推理结束
 
   // ---- 解码：照 OpenCV 4.10 face_detect.cpp 的 postProcess ----
   std::vector<cv::Rect> boxes;
@@ -213,6 +217,7 @@ std::vector<Face> FaceDetector::detect(const cv::Mat& frame) {
   // 面积大的排前面（多人同框时司机位取最大的）
   std::sort(result.begin(), result.end(),
             [](const Face& a, const Face& b) { return a.box.area() > b.box.area(); });
+  DMS_STAGE_MARK(DET_POST);   // 后处理结束
   return result;
 }
 

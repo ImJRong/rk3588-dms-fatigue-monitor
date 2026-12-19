@@ -12,6 +12,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "rknn_api.h"
+#include "stage_prof.hpp"
 
 namespace dms {
 
@@ -121,6 +122,7 @@ bool FaceLandmark::infer(const cv::Mat& frame, const Face& face,
   cv::Mat rgb;
   cv::cvtColor(crop, rgb, cv::COLOR_BGR2RGB);
   if (!rgb.isContinuous()) rgb = rgb.clone();
+  DMS_STAGE_MARK(LM_PRE);   // 预处理结束（未启用计时时为空操作）
 
   // ---- 推理 ----
   rknn_input inputs[1];
@@ -144,6 +146,7 @@ bool FaceLandmark::infer(const cv::Mat& frame, const Face& face,
   if (rknn_outputs_get(impl_->ctx, impl_->n_output, outputs.data(), nullptr) != 0) {
     return false;
   }
+  DMS_STAGE_MARK(LM_RUN);   // NPU 推理结束
 
   // ---- 解码 ----
   // 输出 [1,212]，布局为 (x0,y0,x1,y1,...)，取值范围 [-1,1]
@@ -164,6 +167,7 @@ bool FaceLandmark::infer(const cv::Mat& frame, const Face& face,
 
   const auto t1 = std::chrono::steady_clock::now();
   impl_->ms = static_cast<float>(std::chrono::duration<double, std::milli>(t1 - t0).count());
+  DMS_STAGE_MARK(LM_POST);   // 后处理结束
   return true;
 }
 
