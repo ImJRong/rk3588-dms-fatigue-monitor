@@ -71,9 +71,7 @@ threads; see [Architecture](docs/architecture.md) for modules, queues and thread
 
 ## Quick start
 
-Board requirements: Ubuntu 22.04, gcc 11, CMake ≥ 3.16, OpenCV 4.5.4, librknnrt 2.5.0.
-Full setup, environment variables, ROI output, control port, streaming and troubleshooting are in
-the [usage manual](docs/usage.md).
+Pinned toolchain versions are in [Deployment reference](docs/deployment.md); build/run, environment variables, ROI output, control port, streaming and troubleshooting are in the [usage manual](docs/usage.md).
 
 ```bash
 git clone https://github.com/ImJRong/rk3588-dms-fatigue-monitor.git ~/dms
@@ -93,23 +91,20 @@ Offline evaluation: run a video to produce `outputs/<name>_geo.csv`, then run
 
 ## Judgement rules
 
-- **Fatigue L0–L3**: graded by continuous eye-closure duration or 60 s PERCLOS; blinks and yawns are counted only.
-- **Distraction DIST**: yaw ≥ 45° or pitch ≥ 30° in the same direction for 3 s triggers an alert; closed eyes, yawning or invalid frames pause the timer, and progress is kept if valid frames return within 0.40 s.
-- Eye-occlusion detection is not handled yet, so EAR and angles may be unreliable when eyes are covered; WHENet runs only after landmarks succeed.
-
-Full formulas, thresholds, calibration checks and known limitations are in [Rules](docs/rules.md).
+Fatigue is graded L0–L3 by continuous eye-closure time or 60 s PERCLOS; blinks and yawns are counted only. Distraction triggers DIST after 3 s of same-direction yaw / pitch deviation. Eye occlusion is not handled yet. Full formulas, thresholds, calibration checks and limitations are in [Rules](docs/rules.md).
 
 ## Performance
 
-Measured on the board (with WHENet, `DMS_POSE_EVERY=2`): live capture about 28.4–28.5 fps and
-offline test3 about 30 ms/frame. Full measurements and raw camera limits are in the
-[usage manual](docs/usage.md#性能实测).
+Live 640×480 runs up to the 30 fps capture limit; 720p / 1080p MJPG about 25 fps. Per-stage latency, NPU utilisation and methodology are in [Benchmark](docs/benchmark.md).
 
 ## Documentation
 
 - [`docs/usage.md`](docs/usage.md) — setup, build/run, calibration, screen and states, streaming, outputs, troubleshooting
 - [`docs/architecture.md`](docs/architecture.md) — layering, data flow, threading and configuration
 - [`docs/rules.md`](docs/rules.md) — formulas, thresholds, calibration checks, limitations and references
+- [`docs/quantization.md`](docs/quantization.md) — quantization choices and comparison data: FP16 / INT8 / hybrid, single-model latency, per-layer sensitivity
+- [`docs/benchmark.md`](docs/benchmark.md) — per-stage latency and throughput data: file mode, live camera, NPU utilisation, RGA comparison, tail-latency analysis
+- [`docs/deployment.md`](docs/deployment.md) — deployment parameters: versions, weight sha256 and licences, operator placement, scheduling and status codes
 - [`docs/dev_notes.md`](docs/dev_notes.md) — development history, experiments and post-mortems
 - [`models/README.md`](models/README.md) — model files, conversion and licences
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — directory responsibilities, naming and commit conventions

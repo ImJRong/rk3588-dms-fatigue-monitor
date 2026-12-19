@@ -6,8 +6,8 @@
 
 ```
 apps/           进程入口：参数解析、采集/解码、绘制、输出
-                 编译产物只有一个 dms，按 argv[0] 或子命令分派到五个入口：
-                 dms_geo  dms_demo  dms_probe  dms_debug  dms_compare
+                 编译产物只有一个 dms，按 argv[0] 或子命令分派到六个入口：
+                 dms_geo  dms_demo  dms_probe  dms_debug  dms_compare  dms_bench
                    │
 core/           纯逻辑，不直接读写文件、不建 socket、无界面，可单测
                  face_detector       人脸检测（YuNet）与裁脸
@@ -15,6 +15,7 @@ core/           纯逻辑，不直接读写文件、不建 socket、无界面，
                  head_pose_whenet    WHENet 头姿回归（224×224 RGB，输出 yaw/pitch/roll）
                  geo_judge           判定状态机（EAR/MAR/头姿/分心 → 等级与 DIST）
                  judge_config        配置文本解析与参数关系校验（供 dms_geo 调用）
+                 stage_prof          阶段计时钩子（dms_bench 用，默认空指针零开销）
                  legacy_classifier   旧 MobileNetV3 三分类（旧对照链路用）
                  perclos             旧分类器链路的 PERCLOS 时间窗（主链路在 geo_judge 内）
                    │
@@ -87,7 +88,7 @@ third_party/    RKNN 头文件（运行库由系统提供）
 
 ## 入口与构建
 
-在仓库根目录执行 `cmake -B build`，产物落在根 `build/`，与 `models/`、`configs/` 同级。构建只产出一个 `dms`，随后生成五个软链，调用方式与各自独立成程序时一致：
+在仓库根目录执行 `cmake -B build`，产物落在根 `build/`，与 `models/`、`configs/` 同级。构建只产出一个 `dms`，随后生成六个软链，调用方式与各自独立成程序时一致：
 
 | 入口 | 用途 |
 |---|---|
@@ -96,3 +97,4 @@ third_party/    RKNN 头文件（运行库由系统提供）
 | `dms_compare` | 旧三分类对照：单张图三种裁脸方案对比（legacy） |
 | `dms_debug` | 旧分类链路中间图像导出（legacy，调试用） |
 | `dms_probe` | 模型体检：打印 RKNN 输入输出并跑样例图 |
+| `dms_bench` | 分阶段延迟基准：serial 分解 / `--pipeline` 流水线，输出 p50/p95/p99，见 [`benchmark.md`](benchmark.md) |

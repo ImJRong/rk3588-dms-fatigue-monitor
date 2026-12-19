@@ -6,18 +6,7 @@
 
 ## 环境
 
-板端（Orange Pi 5 Plus，RK3588，Ubuntu 22.04）：
-
-| 组件 | 版本 | 说明 |
-|---|---|---|
-| 系统 / 内核 | Ubuntu 22.04.5 / 5.10.160-rockchip | aarch64，5.8 GB 内存 |
-| gcc / g++ | 11.4 | `sudo apt install build-essential` |
-| CMake | ≥ 3.16 | `sudo apt install cmake` |
-| OpenCV | 4.5.4 | `sudo apt install libopencv-dev` |
-| librknnrt | 2.5.0 | Rockchip `rknpu2` 运行库，拷到 `/usr/lib/`；NPU 驱动 0.9.6 |
-| ffmpeg | 4.4.2 | 推流与离线转码，需含 libx264 |
-
-Python 原型在 PC 上使用 Miniconda 环境 `yolo`（Python 3.11、opencv-python、onnxruntime、numpy、matplotlib）。模型转换需在 Linux 环境安装 rknn-toolkit2 2.5.0。
+板端为 Orange Pi 5 Plus（RK3588，Ubuntu 22.04 aarch64），依赖 gcc、CMake、OpenCV、librknnrt、ffmpeg；模型转换用 Linux 上的 rknn-toolkit2。各组件版本见[部署参数](deployment.md)。
 
 ## 编译与运行
 
@@ -27,16 +16,17 @@ Python 原型在 PC 上使用 Miniconda 环境 `yolo`（Python 3.11、opencv-pyt
 cd ~/dms
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
+# 或者直接 sh tools/build.sh
 ```
 
-默认用 Release；Debug 不做优化，推理耗时会增加数倍。构建只产出一个 `dms`，并在 `build/` 下生成 `dms_geo`（主程序）、`dms_demo`（旧对照）、`dms_probe`、`dms_debug`、`dms_compare` 软链。
+默认用 Release；Debug 不做优化，推理耗时会增加数倍。构建只产出一个 `dms`，并在 `build/` 下生成 `dms_geo`（主程序）、`dms_demo`（旧对照）、`dms_probe`、`dms_debug`、`dms_compare`、`dms_bench`（分阶段延迟基准，见 [`benchmark.md`](benchmark.md)）软链。
 
 ```bash
 # 离线处理：输出整帧 W×H，顶部叠加状态栏
 ./build/dms_geo path/to/video.mp4 outputs/video_geo.mp4
 
 # 离线 ROI 输出（含状态栏，默认 480×592）
-DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /tmp/test3.mp4 0 > /dev/null
+DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/rec_20261208_123420.mp4 /tmp/rec.mp4 0 > /dev/null
 
 # 实时摄像头：先按 C 校准
 ./build/dms_geo 0
@@ -62,6 +52,7 @@ DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /t
 | `DMS_W` / `DMS_H` / `DMS_FMT` | 640 / 480 / YUYV | 摄像头分辨率与像素格式；720p 用 `1280/720/MJPG` |
 | `DMS_BUFS` | 2 | V4L2 采集缓冲帧数 |
 | `DMS_CTRL_BIND` | `127.0.0.1` | 控制口绑定地址；仅本机访问，设 `0.0.0.0` 才允许局域网连接 |
+| `DMS_JSON` | 未设置 | 设为文件路径时写逐帧 JSONL，每帧一行加末尾一行 summary，字段见 `dms_geo.cpp` 注释 |
 
 阈值配置文件固定放在运行目录下的 `configs/dms.conf`，不能通过环境变量覆盖。配置写错（非数字、参数互相矛盾等）会在启动时打印具体项并退出；未知配置项会打印警告后忽略。
 
@@ -91,6 +82,7 @@ DMS_PIPE=1 DMS_ROI=480 DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 /t
 | 实时 CSV | `outputs/live_frames.csv` | 实时逐帧结果 |
 | 事件图 | `outputs/events/L{级别}_{帧号}_{时间}s.jpg`、`DIST_{方向}_{帧号}_{时间}s.jpg` | 等级上升 / 分心告警时保存 |
 | 实时快照 | `outputs/live/last.jpg` | 摄像头非管道模式每 3 帧写入原始帧（不含状态栏） |
+| 逐帧 JSON | `DMS_JSON=<路径>` 指定的文件 | 可选；每帧一行 JSON + 末尾 summary，多带置信度、各阶段耗时、丢帧计数 |
 
 CSV 表头：
 
@@ -117,9 +109,8 @@ echo status | nc 127.0.0.1 5001   # 返回校准/基线/角度/分心状态
 先用主程序生成逐帧 CSV，再用评测脚本汇总；没有标注时输出运行统计，提供 `--labels` 时额外算闭眼/哈欠/分心事件的精确率、召回率与 F1：
 
 ```bash
-DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/test3.mp4 - > /dev/null
-python3 tools/eval_geo.py outputs/test3_geo.csv
-python3 tools/eval_geo.py outputs/test1_geo.csv outputs/test2_geo.csv --out outputs/eval_report.md
+DMS_AUTO_CALIB=1 ./build/dms_geo data/videos/rec_20261208_123420.mp4 - > /dev/null
+python3 tools/eval_geo.py outputs/rec_20261208_123420_geo.csv --out outputs/eval_report.md
 ```
 
 `labels.csv` 每行一个真值区间：`csv,event,start_sec,end_sec`，`event` 为 `closed` / `yawn` / `distracted`；完整格式和匹配口径见 `tools/eval_geo.py` 开头。
@@ -162,27 +153,7 @@ python tools/udp_view.py --ctrl-host <board-ip>
 
 ## 性能实测
 
-含 WHENet（`DMS_POSE_EVERY=2`）的板端实测：
-
-| 项 | 数值 | 口径 |
-|---|---|---|
-| 实时采集帧率 | 28.4–28.5 fps | 640×480 YUYV，live 日志（2026-12-17） |
-| 检测（双核分摊） | 11.6 ms/帧 | 同上 |
-| 关键点 + WHENet（每 2 帧） | 16.4 ms/帧 | 同上，共用 NPU 核 2 |
-| 绘制 | 0.9–1.1 ms/帧 | 同上 |
-| 离线 test3 | 30.0 ms/帧（检测 18.5 + 关键点/WHENet 11.5） | 720×1280，1400 帧，ROI 管道 |
-
-检测与后处理分线程并行，各段耗时不能直接相加；实际输出帧率受视频源/相机限制，数值随 CPU 调频策略浮动。
-
-摄像头单独裸采的上限（和判定程序无关）：
-
-| 格式 | 分辨率 | 实测 |
-|---|---|---|
-| YUYV | 640×480 | 30.0 fps |
-| MJPG | 1280×720 | 27.6 fps |
-| MJPG | 1920×1080 | 24.0 fps |
-| YUYV | 960×544 | 20.8 fps |
-| YUYV | 800×480 | 23.4 fps |
+实时摄像头、文件模式串行与流水线的分阶段延迟、吞吐、NPU 利用率、RGA 预处理和长尾帧数据统一记录在[基准测试](benchmark.md)，本页不保留副本。
 
 ## 常见问题
 
@@ -198,6 +169,9 @@ python tools/udp_view.py --ctrl-host <board-ip>
 
 - [`architecture.md`](architecture.md) — 模块分层、数据流与线程模型
 - [`rules.md`](rules.md) — 判定公式、阈值、校准质检、限制与文献
+- [`quantization.md`](quantization.md) — 量化选型与对照数据：FP16 / INT8 / hybrid、单模型延迟、逐层敏感度
+- [`benchmark.md`](benchmark.md) — 分阶段延迟与吞吐数据：文件模式、实时摄像头、NPU 利用率、RGA 对比、长尾帧分析
+- [`deployment.md`](deployment.md) — 部署参数：版本、权重 sha256、算子落点、调度与状态码
 - [`dev_notes.md`](dev_notes.md) — 开发过程与实验记录
 - [`models/README.md`](../models/README.md) — 模型清单与转换
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md) — 目录职责、命名与提交约定

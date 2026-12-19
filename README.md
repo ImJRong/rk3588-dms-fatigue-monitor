@@ -63,8 +63,7 @@ flowchart TB
 
 ## 快速开始
 
-板端依赖：Ubuntu 22.04、gcc 11、CMake ≥ 3.16、OpenCV 4.5.4、librknnrt 2.5.0。
-完整环境、环境变量、ROI 输出、控制口、推流和故障排查见[使用说明](docs/usage.md)。
+板端依赖与版本见[部署参数](docs/deployment.md)；编译运行、环境变量、ROI 输出、控制口、推流和故障排查见[使用说明](docs/usage.md)。
 
 ```bash
 git clone https://github.com/ImJRong/rk3588-dms-fatigue-monitor.git ~/dms
@@ -83,22 +82,20 @@ cmake --build build -j8
 
 ## 判定规则
 
-- **疲劳 L0–L3**：按连续闭眼时长或 60 秒 PERCLOS 分级；眨眼和哈欠只计数，不参与分级。
-- **分心 DIST**：yaw ≥ 45° 或 pitch ≥ 30° 同方向持续 3 秒触发；闭眼、哈欠或无效帧时暂停计时，0.40 秒内恢复则保留进度。
-- 眼遮挡检测先不做，遮挡时 EAR 和角度可能不可信；WHENet 只在关键点成功后运行。
-
-完整公式、阈值、校准质检与已知限制见[判定规则](docs/rules.md)。
+疲劳按连续闭眼时长或 60 秒 PERCLOS 分 L0–L3，眨眼和哈欠只计数；分心按 yaw / pitch 同向偏转持续 3 秒触发 DIST。眼遮挡暂不处理。完整公式、阈值、校准质检与限制见[判定规则](docs/rules.md)。
 
 ## 性能
 
-板端实测（含 WHENet，`DMS_POSE_EVERY=2`）：实时采集约 28.4–28.5 fps，离线 test3 约 30 ms/帧。
-完整口径与摄像头裸采上限见[使用说明](docs/usage.md#性能实测)。
+实时摄像头 640×480 可贴着 30 fps 采集上限运行，720p / 1080p MJPG 约 25 fps；文件模式分阶段延迟、NPU 利用率与测试口径见[基准测试](docs/benchmark.md)。
 
 ## 文档
 
 - [`docs/usage.md`](docs/usage.md) — 环境、编译运行、校准、画面与状态、推流、输出与排障
 - [`docs/architecture.md`](docs/architecture.md) — 模块分层、数据流、线程模型与配置
 - [`docs/rules.md`](docs/rules.md) — 判定公式、阈值、校准质检、已知限制与参考文献
+- [`docs/quantization.md`](docs/quantization.md) — 量化选型与对照数据：FP16 / INT8 / hybrid、单模型延迟、逐层敏感度
+- [`docs/benchmark.md`](docs/benchmark.md) — 分阶段延迟与吞吐测试数据：文件模式、实时摄像头、NPU 利用率、RGA 对比、长尾帧分析
+- [`docs/deployment.md`](docs/deployment.md) — 部署参数：版本、权重 sha256 与许可、算子落点、调度与状态码
 - [`docs/dev_notes.md`](docs/dev_notes.md) — 开发过程、实验数据与踩坑记录
 - [`models/README.md`](models/README.md) — 模型文件清单、转换方法与许可
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — 目录职责、命名与提交约定

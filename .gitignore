@@ -38,3 +38,6 @@ outputs/
 
 # 一次性诊断脚本，不入库
 .attic/
+
+# Obsidian 本地配置
+.obsidian/
