@@ -35,6 +35,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/resource.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -144,6 +145,28 @@ const char* state_name(int state) {
     case dms::GEO_CALIB: return "CALIB";
     default: return "INVALID";
   }
+}
+
+// JSON 字符串最小转义：处理引号、反斜杠和常见控制字符（conclusion 里可能有中文，UTF-8 原样写）
+std::string json_escape(const char* s) {
+  std::string out;
+  if (!s) return out;
+  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
+    const unsigned char c = *p;
+    if (c == '"') out += "\\\"";
+    else if (c == '\\') out += "\\\\";
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else if (c < 0x20) {
+      char buf[8];
+      std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+      out += buf;
+    } else {
+      out += static_cast<char>(c);
+    }
+  }
+  return out;
 }
 
 cv::Scalar level_color(int level) {
@@ -892,7 +915,33 @@ int dms_geo_main(int argc, char** argv) {
       csv_rows.push_back(csv_header);
     }
 
+    // 可观测输出（JSONL）：DMS_JSON=<路径> 时每帧写一行 JSON，退出时追加一行 summary。
+    // 逐帧字段：frame, t_sec, state, level, conclusion, ear, mar, pitch, yaw, closed_sec,
+    //   perclos, yawns, blink_per_min, dist_ratio, dist_sec, dist_dir, dist_alert,
+    //   invalid_reason, face_score, pose_valid, pose_new, det_ms, lm_ms, draw_ms, dropped
+    // summary 字段：type, frames, valid, invalid, invalid_reasons{geom,conf,reserved,eye_geom,pose},
+    //   calib, wall_sec, fps, cpu_user_sec, cpu_sys_sec, avg_det_ms, avg_lm_ms, dropped,
+    //   submitted, ear_base, calibrated
+    // 不设这个环境变量就完全不写，主流程行为不变。
+    const char* env_json = std::getenv("DMS_JSON");
+    const std::string json_path = (env_json && *env_json) ? env_json : "";
+    std::ofstream json_out;
+    if (!json_path.empty()) {
+      try {
+        const std::filesystem::path jp(json_path);
+        if (jp.has_parent_path()) std::filesystem::create_directories(jp.parent_path());
+      } catch (const std::filesystem::filesystem_error&) {
+      }
+      json_out.open(json_path, std::ios::trunc);
+      if (json_out.is_open()) {
+        std::printf("[json] 逐帧 JSON 写入 %s\n", json_path.c_str());
+      } else {
+        std::printf("[警告] 打不开 DMS_JSON=%s，本次不写 JSON\n", json_path.c_str());
+      }
+    }
+
     int idx = 0, n_valid = 0, n_calib = 0, n_closed = 0, n_yawn = 0, max_level = 0;
+    int n_processed = 0;   // 实际走完判定的帧数（逐帧 JSON 的 summary 用）
     std::vector<float> ear_samples;
     double ms_det_sum = 0, ms_lm_sum = 0;
     dms::FrameVerdict last;
@@ -925,6 +974,7 @@ int dms_geo_main(int argc, char** argv) {
       std::vector<dms::Face> faces;
       int idx = 0;
       double t_sec = 0.0;
+      double det_ms = 0.0;   // 这一帧在检测线程里实际花的毫秒数（逐帧 JSON 用）
     };
     std::mutex q_mu;
     std::condition_variable q_job_cv, q_out_cv;
@@ -939,6 +989,7 @@ int dms_geo_main(int argc, char** argv) {
     double ms_detect = 0.0;
     double prev_det_total = 0.0;
     int n_detect = 0;
+    int n_dropped = 0;   // 累计丢帧：队列满丢最旧 + 摄像头模式只留最新时丢弃的旧结果
 
     std::vector<std::thread> workers;
     for (int k = 0; k < n_workers; ++k) {
@@ -956,12 +1007,14 @@ int dms_geo_main(int argc, char** argv) {
           const auto d0 = std::chrono::steady_clock::now();
           std::vector<dms::Face> faces = detectors[k]->detect(job.frame);
           const auto d1 = std::chrono::steady_clock::now();
+          const double det_ms = std::chrono::duration<double, std::milli>(d1 - d0).count();
           {
             std::lock_guard<std::mutex> lk(q_mu);
             --busy;
-            ms_detect += std::chrono::duration<double, std::milli>(d1 - d0).count();
+            ms_detect += det_ms;
             ++n_detect;
-            done.emplace(job.idx, DetOut{std::move(job.frame), std::move(faces), job.idx, job.t_sec});
+            done.emplace(job.idx, DetOut{std::move(job.frame), std::move(faces), job.idx,
+                                         job.t_sec, det_ms});
           }
           q_out_cv.notify_all();
         }
@@ -999,7 +1052,10 @@ int dms_geo_main(int argc, char** argv) {
             // 提交给检测线程。容量满时丢最旧的一帧：文件模式一帧不丢，摄像头只留最新画面。
             {
               std::lock_guard<std::mutex> lk(q_mu);
-              if (jobs.size() >= kJobCap) jobs.pop_front();
+              if (jobs.size() >= kJobCap) {
+                jobs.pop_front();
+                ++n_dropped;
+              }
               jobs.push_back(DetJob{std::move(frame), next_idx++, t_sec});
             }
             q_job_cv.notify_all();
@@ -1019,6 +1075,7 @@ int dms_geo_main(int argc, char** argv) {
           if (done.empty()) break;     // 输入结束且流水线已排空
           auto it = std::prev(done.end());   // 只要最新一帧，旧的不补画
           cur = std::move(it->second);
+          if (done.size() > 1) n_dropped += static_cast<int>(done.size()) - 1;
           done.clear();
         } else {
           q_out_cv.wait(lk, [&] {
@@ -1043,6 +1100,7 @@ int dms_geo_main(int argc, char** argv) {
       const bool got = dms::FaceDetector::pick_main(faces, main_face);
 
       bool lm_ok = false;
+      bool pose_new = false;   // 本帧是否真的跑了 WHENet（false = 抽帧复用上次姿态）
       dms::FrameVerdict v;
       const auto t_lm0 = std::chrono::steady_clock::now();
       if (got) {
@@ -1053,7 +1111,6 @@ int dms_geo_main(int argc, char** argv) {
           // 抽帧复用：只在需要时跑 WHENet，其余帧沿用上次姿态（丢脸后立即重置）。
           float wp = 0.f, wy = 0.f, wr = 0.f;
           bool pose_ok = false;
-          bool pose_new = false;
           if (!has_pose || pose_wait + 1 >= pose_every) {
             pose_new = true;
             pose_ok = pose_net.infer(frame, main_face, wp, wy, wr);
@@ -1104,6 +1161,7 @@ int dms_geo_main(int argc, char** argv) {
         prev_det_total = ms_detect;
       }
       ms_lm_sum += std::chrono::duration<double, std::milli>(t2 - t_lm0).count();
+      const double cur_lm_ms = std::chrono::duration<double, std::milli>(t2 - t_lm0).count();
 
       if (lm_ok) {
         if (v.state == dms::GEO_CALIB) {
@@ -1218,6 +1276,7 @@ int dms_geo_main(int argc, char** argv) {
         roi_layout = true;
       }
 
+      double cur_draw_ms = 0.0;   // 本帧绘制耗时（不绘制时记 0，逐帧 JSON 用）
       if (writer.isOpened() || can_show || cam_mode || (pipe_mode && vid_fd >= 0)) {
         // 面板用去抖后的状态，内部统计仍用原始判定（两者互不影响）
         dms::FrameVerdict shown = v;
@@ -1238,8 +1297,9 @@ int dms_geo_main(int argc, char** argv) {
           draw_panel(*vis, shown, got, judge.ear_base(), params,
                      ctrl.last_msg(static_cast<float>(t_sec)), v.state, cam_mode);
         }
-        ms_draw += std::chrono::duration<double, std::milli>(
-                       std::chrono::steady_clock::now() - td0).count();
+        cur_draw_ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - td0).count();
+        ms_draw += cur_draw_ms;
         if (writer.isOpened()) writer.write(*vis);
         if (can_show) {
           // 图形后端缺失时 imshow 会抛异常，兜住并降级为「只看终端」，
@@ -1301,6 +1361,29 @@ int dms_geo_main(int argc, char** argv) {
         csv_rows.push_back(row);
       }
 
+      // 逐帧 JSON（JSONL）：一行一帧，字段见 docs/deployment.md「可观测性」一节
+      if (json_out.is_open()) {
+        const std::string concl = json_escape(v.conclusion);
+        char jbuf[1024];
+        std::snprintf(
+            jbuf, sizeof(jbuf),
+            "{\"frame\":%d,\"t_sec\":%.3f,\"state\":\"%s\",\"level\":%d,\"conclusion\":\"%s\","
+            "\"ear\":%.4f,\"mar\":%.4f,\"pitch\":%.1f,\"yaw\":%.1f,\"closed_sec\":%.2f,"
+            "\"perclos\":%.4f,\"yawns\":%d,\"blink_per_min\":%.0f,\"dist_ratio\":%.4f,"
+            "\"dist_sec\":%.2f,\"dist_dir\":%d,\"dist_alert\":%s,\"invalid_reason\":%d,"
+            "\"face_score\":%.3f,\"pose_valid\":%s,\"pose_new\":%s,\"det_ms\":%.2f,"
+            "\"lm_ms\":%.2f,\"draw_ms\":%.2f,\"dropped\":%d}\n",
+            idx, t_sec, state_name(v.state), v.level, concl.c_str(), v.ear, v.mar, v.pitch, v.yaw,
+            v.closed_sec, v.perclos, v.yawn_count, v.blink_per_min, v.distraction_ratio,
+            v.distract_sec, v.distract_dir, v.distract_alert ? "true" : "false",
+            v.invalid_reason, got ? main_face.score : 0.f, v.pose_valid ? "true" : "false",
+            (lm_ok && pose_new) ? "true" : "false", cur.det_ms, cur_lm_ms, cur_draw_ms,
+            n_dropped);
+        json_out << jbuf;
+        if (idx % 30 == 0) json_out.flush();   // 和 CSV 一样定期落盘
+      }
+
+      ++n_processed;
       ++n_timing;
       if (idx > 0 && idx % 30 == 0) {
         if (n_timing > 1) {
@@ -1410,6 +1493,31 @@ int dms_geo_main(int argc, char** argv) {
     if (n_events > 0) std::printf("报警截帧 %d 张，见 outputs/events/\n", n_events);
     std::printf("逐帧结果 %s\n", csv_path.c_str());
     if (writer.isOpened()) std::printf("视频 %s\n", out_video.c_str());
+
+    // JSON 收尾：追加一行 summary（帧数、无效原因分解、墙钟/CPU、平均耗时、累计丢帧）
+    if (json_out.is_open()) {
+      struct rusage ru {};
+      ::getrusage(RUSAGE_SELF, &ru);
+      const double wall = std::chrono::duration<double>(
+                              std::chrono::steady_clock::now() - t_start).count();
+      const double cpu_user = ru.ru_utime.tv_sec + ru.ru_utime.tv_usec * 1e-6;
+      const double cpu_sys = ru.ru_stime.tv_sec + ru.ru_stime.tv_usec * 1e-6;
+      char jbuf[768];
+      std::snprintf(
+          jbuf, sizeof(jbuf),
+          "{\"type\":\"summary\",\"frames\":%d,\"valid\":%d,\"invalid\":%d,"
+          "\"invalid_reasons\":{\"geom\":%d,\"conf\":%d,\"reserved\":%d,\"eye_geom\":%d,"
+          "\"pose\":%d},\"calib\":%d,\"wall_sec\":%.3f,\"fps\":%.2f,\"cpu_user_sec\":%.3f,"
+          "\"cpu_sys_sec\":%.3f,\"avg_det_ms\":%.2f,\"avg_lm_ms\":%.2f,\"dropped\":%d,"
+          "\"submitted\":%d,\"ear_base\":%.6f,\"calibrated\":%s}\n",
+          n_processed, n_valid, n_invalid, inv_total[1], inv_total[2], inv_total[3], inv_total[4],
+          inv_total[5], n_calib, wall, wall > 0 ? n_processed / wall : 0.0, cpu_user, cpu_sys,
+          idx > 0 ? ms_det_sum / idx : 0.0, idx > 0 ? ms_lm_sum / idx : 0.0, n_dropped, next_idx,
+          static_cast<double>(judge.ear_base()), judge.calibrated() ? "true" : "false");
+      json_out << jbuf;
+      json_out.close();
+      std::printf("逐帧 JSON %s\n", json_path.c_str());
+    }
   } catch (const std::exception& e) {
     std::printf("[异常] %s\n", e.what());
     return 1;
